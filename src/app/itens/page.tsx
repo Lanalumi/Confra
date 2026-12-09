@@ -6,6 +6,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "react-toastify";
 import { z } from "zod";
 import { Button, Card, Modal, Select, TextField } from "@/components/ui";
+import { downloadItensTXT, exportItensPDF } from "@/utils/exportItens";
 
 type StatusItem = "COMPRAR" | "COMPRADO" | "BUSCANDO" | "NO_CARRINHO";
 
@@ -212,6 +213,37 @@ export default function ItensPage() {
     updateMutation.isPending ||
     deleteMutation.isPending;
 
+  function getItensComResponsavel() {
+    return itens.map((item) => ({
+      ...item,
+      buscadoPor:
+        item.buscadoPor ??
+        pessoas.find((p) => p.id === item.buscadoPorId) ??
+        null,
+    }));
+  }
+
+  function handleExportTXT() {
+    if (itens.length === 0) {
+      toast.info("Não há itens cadastrados para baixar.");
+      return;
+    }
+    downloadItensTXT(
+      getItensComResponsavel(),
+      "ITENS / INGREDIENTES DO EVENTO",
+      "itens-evento.txt",
+    );
+    toast.success("Arquivo TXT baixado!");
+  }
+
+  function handleExportPDF() {
+    if (itens.length === 0) {
+      toast.info("Não há itens cadastrados para exportar.");
+      return;
+    }
+    exportItensPDF(getItensComResponsavel(), "Itens / Ingredientes do Evento");
+  }
+
   function handleOpenCreate() {
     setEditingItem(null);
     setFormData(EMPTY_FORM);
@@ -309,9 +341,27 @@ export default function ItensPage() {
             </p>
           </div>
 
-          <Button type="button" onClick={handleOpenCreate}>
-            + Novo item
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={handleExportTXT}
+              disabled={itens.length === 0}
+            >
+              Baixar TXT
+            </Button>
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={handleExportPDF}
+              disabled={itens.length === 0}
+            >
+              Baixar PDF
+            </Button>
+            <Button type="button" onClick={handleOpenCreate}>
+              + Novo item
+            </Button>
+          </div>
         </div>
 
         {isLoadingItens && (

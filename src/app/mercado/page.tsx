@@ -6,6 +6,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "react-toastify";
 import { z } from "zod";
 import { Button, Card, Modal, Select, TextField } from "@/components/ui";
+import { downloadItensTXT, exportItensPDF } from "@/utils/exportItens";
 
 type StatusItem = "COMPRAR" | "COMPRADO" | "BUSCANDO" | "NO_CARRINHO";
 
@@ -192,6 +193,40 @@ export default function MercadoPage() {
     0,
   );
 
+  function getItensMercadoComResponsavel() {
+    return itensMercado.map((item) => ({
+      ...item,
+      buscadoPor:
+        item.buscadoPor ??
+        pessoas.find((p) => p.id === item.buscadoPorId) ??
+        null,
+    }));
+  }
+
+  function handleExportTXT() {
+    if (itensMercado.length === 0) {
+      toast.info("Não há itens pendentes no mercado para baixar.");
+      return;
+    }
+    downloadItensTXT(
+      getItensMercadoComResponsavel(),
+      "LISTA DE COMPRAS — MERCADO",
+      "lista-mercado.txt",
+    );
+    toast.success("Lista de compras (TXT) baixada!");
+  }
+
+  function handleExportPDF() {
+    if (itensMercado.length === 0) {
+      toast.info("Não há itens pendentes no mercado para exportar.");
+      return;
+    }
+    exportItensPDF(
+      getItensMercadoComResponsavel(),
+      "Lista de Compras — Mercado",
+    );
+  }
+
   function handleOpenModal(item: ItemDTO) {
     setEditingItem(item);
     setFormData({
@@ -277,14 +312,35 @@ export default function MercadoPage() {
             </p>
           </div>
 
-          <Card className="shrink-0 px-4 py-3">
-            <span className="block text-xs text-gray-500">
-              Total previsto no mercado
-            </span>
-            <strong className="text-lg font-bold text-gray-900">
-              {formatCurrency(totalEstimadoMercado)}
-            </strong>
-          </Card>
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="flex items-center gap-2">
+              <Button
+                type="button"
+                variant="secondary"
+                onClick={handleExportTXT}
+                disabled={itensMercado.length === 0}
+              >
+                Baixar TXT
+              </Button>
+              <Button
+                type="button"
+                variant="secondary"
+                onClick={handleExportPDF}
+                disabled={itensMercado.length === 0}
+              >
+                Baixar PDF
+              </Button>
+            </div>
+
+            <Card className="shrink-0 px-4 py-2.5">
+              <span className="block text-xs text-gray-500">
+                Total previsto no mercado
+              </span>
+              <strong className="text-lg font-bold text-gray-900">
+                {formatCurrency(totalEstimadoMercado)}
+              </strong>
+            </Card>
+          </div>
         </div>
 
         {isLoading && (
