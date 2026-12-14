@@ -63,6 +63,7 @@ const itemFinanceiroSchema = z.object({
     .positive("A quantidade deve ser maior que zero."),
   preco: z.coerce.number().min(0, "O preço não pode ser negativo."),
   compradoPorIds: z.array(z.string()),
+  divididoPorIds: z.array(z.string()),
   divisoes: z.array(
     z.object({
       id: z.string().optional(),
@@ -121,7 +122,6 @@ export default function FinanceiroPage() {
   const [activeTab, setActiveTab] = useState<AbaFinanceiro>("ESTADIA");
   const [selectedPessoa, setSelectedPessoa] = useState<PessoaDTO | null>(null);
 
-  // Grupo geral de pessoas que dividem/pagam o restante na categoria
   const [divisaoPorCategoria, setDivisaoPorCategoria] = useState<
     Record<CategoriaItem, string[]>
   >({
@@ -137,15 +137,14 @@ export default function FinanceiroPage() {
     ETC: "",
   });
 
-  // Modal de CRUD de item
   const [itemModalCategoria, setItemModalCategoria] =
     useState<CategoriaItem | null>(null);
   const [editingItem, setEditingItem] = useState<ItemFinanceiroDTO | null>(
     null,
   );
   const [selectCompradorId, setSelectCompradorId] = useState("");
+  const [selectParticipanteId, setSelectParticipanteId] = useState("");
 
-  // Nova fatia parcial dentro do modal (ex: 20 unidades para 5 pessoas)
   const [novaFatiaQtd, setNovaFatiaQtd] = useState<number>(1);
   const [novaFatiaPessoaId, setNovaFatiaPessoaId] = useState("");
   const [novaFatiaPessoaIds, setNovaFatiaPessoaIds] = useState<string[]>([]);
@@ -155,6 +154,7 @@ export default function FinanceiroPage() {
     quantidade: 1,
     preco: 0,
     compradoPorIds: [],
+    divididoPorIds: [],
     divisoes: [],
   });
   const [itemErrors, setItemErrors] = useState<
@@ -188,6 +188,11 @@ export default function FinanceiroPage() {
       categoria: CategoriaItem;
       payload: ItemFinanceiroFormValues;
     }) => {
+      const idsDivisaoItem =
+        payload.divididoPorIds.length > 0
+          ? payload.divididoPorIds
+          : divisaoPorCategoria[categoria];
+
       const res = await fetch("/api/itens", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -195,7 +200,7 @@ export default function FinanceiroPage() {
           ...payload,
           categoria,
           status: "COMPRADO",
-          divididoPorIds: divisaoPorCategoria[categoria],
+          divididoPorIds: idsDivisaoItem,
         }),
       });
       if (!res.ok) throw new Error("Erro ao criar item.");
@@ -221,6 +226,11 @@ export default function FinanceiroPage() {
       categoria: CategoriaItem;
       payload: ItemFinanceiroFormValues;
     }) => {
+      const idsDivisaoItem =
+        payload.divididoPorIds.length > 0
+          ? payload.divididoPorIds
+          : divisaoPorCategoria[categoria];
+
       const res = await fetch(`/api/itens/${id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
@@ -228,7 +238,7 @@ export default function FinanceiroPage() {
           ...payload,
           categoria,
           status: "COMPRADO",
-          divididoPorIds: divisaoPorCategoria[categoria],
+          divididoPorIds: idsDivisaoItem,
         }),
       });
       if (!res.ok) throw new Error("Erro ao atualizar item.");
@@ -297,6 +307,7 @@ export default function FinanceiroPage() {
     return (
       pessoas.find((p) => p.id === id)?.nome ??
       editingItem?.compradoPor?.find((p) => p.id === id)?.nome ??
+      editingItem?.divididoPor?.find((p) => p.id === id)?.nome ??
       "Pessoa"
     );
   }
@@ -311,24 +322,9 @@ export default function FinanceiroPage() {
 
   function getPagadoresSelecionadosDaCategoria(
     categoria: CategoriaItem,
-    listaItens: ItemFinanceiroDTO[],
   ): PessoaDTO[] {
     const manualIds = divisaoPorCategoria[categoria];
-    if (manualIds.length > 0) {
-      return pessoas.filter((p) => manualIds.includes(p.id));
-    }
-    const inferredIds = new Set<string>();
-    for (const item of listaItens) {
-      for (const pid of getItemDivisaoIds(item)) {
-        inferredIds.add(pid);
-      }
-      for (const fatia of item.divisoes ?? []) {
-        for (const pid of fatia.pessoaIds) {
-          inferredIds.add(pid);
-        }
-      }
-    }
-    return pessoas.filter((p) => inferredIds.has(p.id));
+    return pessoas.filter((p) => manualIds.includes(p.id));
   }
 
   function handleAddPessoaDivisao(categoria: CategoriaItem) {
@@ -337,7 +333,7 @@ export default function FinanceiroPage() {
 
     const current = divisaoPorCategoria[categoria];
     if (current.includes(pid)) {
-      toast.warn("Essa pessoa já está selecionada para dividir o valor.");
+      toast.warn("Essa pessoa já está selecionada no grupo geral.");
       return;
     }
 
@@ -375,6 +371,26 @@ export default function FinanceiroPage() {
     setItemForm((prev) => ({
       ...prev,
       compradoPorIds: prev.compradoPorIds.filter((id) => id !== pessoaId),
+    }));
+  }
+
+  function handleAddParticipanteNoItem() {
+    if (!selectParticipanteId) return;
+    if (itemForm.divididoPorIds.includes(selectParticipanteId)) {
+      toast.warn("Essa pessoa já está na divisão deste item.");
+      return;
+    }
+    setItemForm((prev) => ({
+      ...prev,
+      divididoPorIds: [...prev.divididoPorIds, selectParticipanteId],
+    }));
+    setSelectParticipanteId("");
+  }
+
+  function handleRemoveParticipanteNoItem(pessoaId: string) {
+    setItemForm((prev) => ({
+      ...prev,
+      divididoPorIds: prev.divididoPorIds.filter((id) => id !== pessoaId),
     }));
   }
 
@@ -440,6 +456,7 @@ export default function FinanceiroPage() {
     setItemModalCategoria(categoria);
     setEditingItem(null);
     setSelectCompradorId("");
+    setSelectParticipanteId("");
     setNovaFatiaQtd(1);
     setNovaFatiaPessoaId("");
     setNovaFatiaPessoaIds([]);
@@ -448,6 +465,7 @@ export default function FinanceiroPage() {
       quantidade: 1,
       preco: 0,
       compradoPorIds: [],
+      divididoPorIds: [],
       divisoes: [],
     });
     setItemErrors({});
@@ -461,6 +479,7 @@ export default function FinanceiroPage() {
     setItemModalCategoria(categoria);
     setEditingItem(item);
     setSelectCompradorId("");
+    setSelectParticipanteId("");
     setNovaFatiaQtd(1);
     setNovaFatiaPessoaId("");
     setNovaFatiaPessoaIds([]);
@@ -469,15 +488,9 @@ export default function FinanceiroPage() {
       quantidade: item.quantidade,
       preco: item.preco,
       compradoPorIds: getItemCompradorIds(item),
+      divididoPorIds: getItemDivisaoIds(item),
       divisoes: item.divisoes ?? [],
     });
-    const itemDivIds = getItemDivisaoIds(item);
-    if (itemDivIds.length > 0) {
-      setDivisaoPorCategoria((prev) => ({
-        ...prev,
-        [categoria]: itemDivIds,
-      }));
-    }
     setItemErrors({});
     setConfirmDeleteItem(false);
   }
@@ -487,6 +500,7 @@ export default function FinanceiroPage() {
     setItemModalCategoria(null);
     setEditingItem(null);
     setSelectCompradorId("");
+    setSelectParticipanteId("");
     setNovaFatiaQtd(1);
     setNovaFatiaPessoaId("");
     setNovaFatiaPessoaIds([]);
@@ -545,10 +559,8 @@ export default function FinanceiroPage() {
     textoBotaoNovo: string,
   ) {
     const total = getTotalCategoria(lista);
-    const pagadoresSelecionados = getPagadoresSelecionadosDaCategoria(
-      categoria,
-      lista,
-    );
+    const pagadoresSelecionados =
+      getPagadoresSelecionadosDaCategoria(categoria);
     const valorPorPessoa =
       pagadoresSelecionados.length > 0
         ? total / pagadoresSelecionados.length
@@ -576,7 +588,7 @@ export default function FinanceiroPage() {
           </Button>
         </div>
 
-        {/* Resumo Total + Grupo Padrão / Restante */}
+        {/* Resumo Total + Grupo Geral da Aba */}
         <Card className="space-y-4">
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
             <div>
@@ -587,19 +599,19 @@ export default function FinanceiroPage() {
             </div>
             <div>
               <span className="block text-xs text-gray-500">
-                Grupo geral / restante ({pagadoresSelecionados.length})
+                Grupo geral da aba ({pagadoresSelecionados.length})
               </span>
               <strong className="text-base font-semibold text-gray-900">
                 {pagadoresSelecionados.length > 0
                   ? `${pagadoresSelecionados.length} ${
                       pagadoresSelecionados.length === 1 ? "pessoa" : "pessoas"
                     }`
-                  : "Nenhuma selecionada"}
+                  : "Nenhum selecionado"}
               </strong>
             </div>
             <div>
               <span className="block text-xs text-gray-500">
-                Média geral da aba
+                Média pelo grupo geral
               </span>
               <strong className="text-xl font-bold text-indigo-600">
                 {formatCurrency(valorPorPessoa)}
@@ -611,7 +623,7 @@ export default function FinanceiroPage() {
             <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
               <div className="flex-1">
                 <Select
-                  label="Pessoas para o restante / divisão geral"
+                  label="Grupo geral da aba (usado quando o item não tem divisão própria)"
                   placeholder="Selecione uma pessoa cadastrada"
                   options={optionsDisponiveis}
                   value={selectAddPessoaId[categoria]}
@@ -665,7 +677,7 @@ export default function FinanceiroPage() {
               Resumo líquido: quem paga e para quem
             </h3>
             <span className="text-xs text-gray-500">
-              Fatias parciais e dívidas cruzadas compensadas
+              Apenas participantes de cada item entram no rateio
             </span>
           </div>
 
@@ -686,9 +698,11 @@ export default function FinanceiroPage() {
                     <strong className="text-emerald-700">
                       {ob.recebedorNome}
                     </strong>
-                    <span className="block text-xs text-gray-500">
-                      Itens: {ob.itensNomes.join(", ")}
-                    </span>
+                    {ob.itensNomes.length > 0 && (
+                      <span className="block text-xs text-gray-500">
+                        Itens: {ob.itensNomes.join(", ")}
+                      </span>
+                    )}
                   </div>
                   <strong className="shrink-0 text-base font-bold text-gray-900">
                     {formatCurrency(ob.valor)}
@@ -813,6 +827,10 @@ export default function FinanceiroPage() {
     .filter((p) => !itemForm.compradoPorIds.includes(p.id))
     .map((p) => ({ value: p.id, label: p.nome }));
 
+  const participantesDisponiveisOptions = pessoas
+    .filter((p) => !itemForm.divididoPorIds.includes(p.id))
+    .map((p) => ({ value: p.id, label: p.nome }));
+
   const fatiaPessoasOptions = pessoas
     .filter((p) => !novaFatiaPessoaIds.includes(p.id))
     .map((p) => ({ value: p.id, label: p.nome }));
@@ -841,7 +859,7 @@ export default function FinanceiroPage() {
           </h1>
           <p className="text-sm text-gray-600">
             Controle de Estadia, Mercado (itens comprados), Espeto e Etc, com
-            divisão parcial por quantidade e acerto líquido.
+            rateio por participantes e acerto líquido.
           </p>
         </div>
 
@@ -945,7 +963,7 @@ export default function FinanceiroPage() {
           renderSecaoItensComDivisao(
             "MERCADO",
             "Mercado — Itens Comprados",
-            "Itens de mercado comprados, com divisão parcial por quantidade e acerto líquido.",
+            "Itens de mercado comprados, com rateio apenas entre os participantes selecionados e acerto líquido.",
             itensMercadoComprados,
             "+ Adicionar item de mercado",
           )}
@@ -954,7 +972,7 @@ export default function FinanceiroPage() {
           renderSecaoItensComDivisao(
             "ESPETO",
             "Espeto",
-            "Itens de espeto com divisão parcial por quantidade, acerto líquido e CRUD completo.",
+            "Itens de espeto com rateio por participantes, acerto líquido e CRUD completo.",
             itensEspeto,
             "+ Adicionar item de espeto",
           )}
@@ -963,13 +981,12 @@ export default function FinanceiroPage() {
           renderSecaoItensComDivisao(
             "ETC",
             "Etc",
-            "Outros itens diversos com divisão parcial por quantidade, acerto líquido e CRUD completo.",
+            "Outros itens diversos com rateio por participantes, acerto líquido e CRUD completo.",
             itensEtc,
             "+ Adicionar item em Etc",
           )}
       </div>
 
-      {/* Modal de consulta da pessoa na aba Estadia */}
       <Modal
         isOpen={Boolean(selectedPessoa)}
         onClose={() => setSelectedPessoa(null)}
@@ -1016,7 +1033,6 @@ export default function FinanceiroPage() {
         )}
       </Modal>
 
-      {/* Modal de Criar / Editar / Excluir Item */}
       <Modal
         isOpen={Boolean(itemModalCategoria)}
         onClose={handleCloseItemModal}
@@ -1117,7 +1133,6 @@ export default function FinanceiroPage() {
             />
           </div>
 
-          {/* Compradores */}
           <div className="space-y-2.5 border-t border-gray-100 pt-2">
             <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
               <div className="flex-1">
@@ -1161,7 +1176,49 @@ export default function FinanceiroPage() {
             )}
           </div>
 
-          {/* Divisão parcial por quantidade */}
+          <div className="space-y-2.5 border-t border-gray-100 pt-2">
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
+              <div className="flex-1">
+                <Select
+                  label="Quem divide este item? (se vazio, usa o grupo da aba)"
+                  placeholder="Selecione quem consumiu / vai dividir"
+                  options={participantesDisponiveisOptions}
+                  value={selectParticipanteId}
+                  onChange={(e) => setSelectParticipanteId(e.target.value)}
+                />
+              </div>
+              <Button
+                type="button"
+                variant="secondary"
+                onClick={handleAddParticipanteNoItem}
+                disabled={!selectParticipanteId}
+              >
+                + Incluir na divisão
+              </Button>
+            </div>
+
+            {itemForm.divididoPorIds.length > 0 && (
+              <div className="flex flex-wrap gap-2">
+                {itemForm.divididoPorIds.map((pid) => (
+                  <span
+                    key={pid}
+                    className="inline-flex items-center gap-1.5 rounded-full border border-indigo-200 bg-indigo-50 px-3 py-1 text-xs font-medium text-indigo-800"
+                  >
+                    <span>{getPessoaNomeById(pid)}</span>
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveParticipanteNoItem(pid)}
+                      className="leading-none font-bold text-indigo-600 hover:text-red-600"
+                      aria-label={`Remover ${getPessoaNomeById(pid)} da divisão`}
+                    >
+                      ×
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+
           <div className="space-y-3 border-t border-gray-100 pt-3">
             <div className="flex items-center justify-between">
               <span className="text-sm font-semibold text-gray-900">

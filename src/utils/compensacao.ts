@@ -28,10 +28,33 @@ export interface ObrigacaoPagamento {
   itensNomes: string[];
 }
 
+function getParticipantesDoItem(
+  item: ItemParaCompensacao,
+  pagadoresPadraoIds: string[],
+): string[] {
+  const deDivisoes = item.divisoes?.flatMap((f) => f.pessoaIds ?? []) ?? [];
+  if (deDivisoes.length > 0) {
+    return Array.from(new Set(deDivisoes));
+  }
+
+  if (item.divididoPorIds && item.divididoPorIds.length > 0) {
+    return Array.from(new Set(item.divididoPorIds));
+  }
+
+  if (item.divididoPor && item.divididoPor.length > 0) {
+    return Array.from(new Set(item.divididoPor.map((p) => p.id)));
+  }
+
+  return Array.from(new Set(pagadoresPadraoIds));
+}
+
 export function getDivisoesEfetivas(
   item: ItemParaCompensacao,
   pagadoresPadraoIds: string[],
 ): DivisaoItemFatia[] {
+  const participantes = getParticipantesDoItem(item, pagadoresPadraoIds);
+  if (participantes.length === 0) return [];
+
   if (item.divisoes && item.divisoes.length > 0) {
     const somaFatias = item.divisoes.reduce(
       (acc, f) => acc + Math.max(0, Number(f.quantidade || 0)),
@@ -44,41 +67,25 @@ export function getDivisoesEfetivas(
       .map((f, idx) => ({
         id: f.id ?? `fatia-${idx}`,
         quantidade: Number(f.quantidade),
-        pessoaIds: f.pessoaIds,
+        pessoaIds: Array.from(new Set(f.pessoaIds)),
       }));
 
     if (restante > 0.0001) {
-      const idsRestante =
-        pagadoresPadraoIds.length > 0
-          ? pagadoresPadraoIds
-          : Array.from(new Set(normalizadas.flatMap((f) => f.pessoaIds)));
-
-      if (idsRestante.length > 0) {
-        normalizadas.push({
-          id: "fatia-restante",
-          quantidade: restante,
-          pessoaIds: idsRestante,
-        });
-      }
+      normalizadas.push({
+        id: "fatia-restante",
+        quantidade: restante,
+        pessoaIds: participantes,
+      });
     }
 
     return normalizadas;
   }
 
-  const idsFallback =
-    item.divididoPorIds && item.divididoPorIds.length > 0
-      ? item.divididoPorIds
-      : item.divididoPor && item.divididoPor.length > 0
-        ? item.divididoPor.map((p) => p.id)
-        : pagadoresPadraoIds;
-
-  if (idsFallback.length === 0) return [];
-
   return [
     {
       id: "fatia-unica",
       quantidade: Number(item.quantidade || 0),
-      pessoaIds: idsFallback,
+      pessoaIds: participantes,
     },
   ];
 }
@@ -93,23 +100,32 @@ export function calcularObrigacoesPagamento(
 
   const pagadoresPadraoIds = pagadoresPadrao.map((p) => p.id);
 
-  const bruto = new Map<
+  const saldoPorPessoa = new Map<
     string,
-    {
-      devedorId: string;
-      devedorNome: string;
-      credorId: string;
-      credorNome: string;
-      valor: number;
-      itensNomes: string[];
-    }
+    { pessoaId: string; nome: string; saldo: number; itens: Set<string> }
   >();
 
+  const garantirPessoa = (id: string) => {
+    const atual = saldoPorPessoa.get(id);
+    if (atual) return atual;
+    const novo = {
+      pessoaId: id,
+      nome: getNome(id),
+      saldo: 0,
+      itens: new Set<string>(),
+    };
+    saldoPorPessoa.set(id, novo);
+    return novo;
+  };
+
   for (const item of listaItens) {
-    const compradorIds =
-      item.compradoPorIds && item.compradoPorIds.length > 0
-        ? item.compradoPorIds
-        : (item.compradoPor?.map((p) => p.id) ?? []);
+    const compradorIds = Array.from(
+      new Set(
+        item.compradoPorIds && item.compradoPorIds.length > 0
+          ? item.compradoPorIds
+          : (item.compradoPor?.map((p) => p.id) ?? []),
+      ),
+    );
 
     if (compradorIds.length === 0) continue;
 
@@ -119,82 +135,91 @@ export function calcularObrigacoesPagamento(
     const fatias = getDivisoesEfetivas(item, pagadoresPadraoIds);
     if (fatias.length === 0) continue;
 
+    const totalItem = precoUnitario * Number(item.quantidade || 0);
+    const pagoPorComprador = totalItem / compradorIds.length;
+
+    for (const compradorId of compradorIds) {
+      const entry = garantirPessoa(compradorId);
+      if (item.compradoPor) {
+        const nomeRel = item.compradoPor.find(
+          (p) => p.id === compradorId,
+        )?.nome;
+        if (nomeRel) entry.nome = nomeRel;
+      }
+      entry.saldo += pagoPorComprador;
+      entry.itens.add(item.nome);
+    }
+
     for (const fatia of fatias) {
-      const pagadoresDaFatia = todasPessoas.filter((p) =>
-        fatia.pessoaIds.includes(p.id),
-      );
-      if (pagadoresDaFatia.length === 0 || fatia.quantidade <= 0) continue;
+      const participantesDaFatia = Array.from(new Set(fatia.pessoaIds));
+      if (participantesDaFatia.length === 0 || fatia.quantidade <= 0) continue;
 
       const valorFatia = precoUnitario * fatia.quantidade;
-      const parcelaPorPagador = valorFatia / pagadoresDaFatia.length;
-      const fatiaPorComprador = parcelaPorPagador / compradorIds.length;
+      const debitoPorPessoa = valorFatia / participantesDaFatia.length;
 
-      for (const pagador of pagadoresDaFatia) {
-        for (const compradorId of compradorIds) {
-          if (pagador.id === compradorId || fatiaPorComprador <= 0) continue;
-
-          const credorNome =
-            item.compradoPor?.find((p) => p.id === compradorId)?.nome ??
-            getNome(compradorId);
-
-          const key = `${pagador.id}->${compradorId}`;
-          const atual = bruto.get(key);
-          if (atual) {
-            atual.valor += fatiaPorComprador;
-            if (!atual.itensNomes.includes(item.nome)) {
-              atual.itensNomes.push(item.nome);
-            }
-          } else {
-            bruto.set(key, {
-              devedorId: pagador.id,
-              devedorNome: pagador.nome,
-              credorId: compradorId,
-              credorNome,
-              valor: fatiaPorComprador,
-              itensNomes: [item.nome],
-            });
-          }
-        }
+      for (const pessoaId of participantesDaFatia) {
+        const entry = garantirPessoa(pessoaId);
+        entry.saldo -= debitoPorPessoa;
+        entry.itens.add(item.nome);
       }
     }
   }
 
-  const paresVisitados = new Set<string>();
-  const resultado: ObrigacaoPagamento[] = [];
+  const devedores = Array.from(saldoPorPessoa.values())
+    .filter((p) => p.saldo < -0.005)
+    .map((p) => ({
+      pessoaId: p.pessoaId,
+      nome: p.nome,
+      valor: Math.abs(p.saldo),
+      itens: p.itens,
+    }));
 
-  for (const [key, entryA] of bruto.entries()) {
-    const parOrdenado = [entryA.devedorId, entryA.credorId].sort().join("--");
-    if (paresVisitados.has(parOrdenado)) continue;
-    paresVisitados.add(parOrdenado);
+  const credores = Array.from(saldoPorPessoa.values())
+    .filter((p) => p.saldo > 0.005)
+    .map((p) => ({
+      pessoaId: p.pessoaId,
+      nome: p.nome,
+      valor: p.saldo,
+      itens: p.itens,
+    }));
 
-    const reverseKey = `${entryA.credorId}->${entryA.devedorId}`;
-    const entryB = bruto.get(reverseKey);
-    const diferenca = entryA.valor - (entryB?.valor ?? 0);
+  const obrigacoes: ObrigacaoPagamento[] = [];
+  let i = 0;
+  let j = 0;
 
-    if (Math.abs(diferenca) < 0.005) continue;
+  while (i < devedores.length && j < credores.length) {
+    const dev = devedores[i];
+    const cred = credores[j];
+    const transfer = Math.min(dev.valor, cred.valor);
 
-    if (diferenca > 0) {
-      resultado.push({
-        key,
-        pagadorNome: entryA.devedorNome,
-        recebedorNome: entryA.credorNome,
-        valor: diferenca,
-        itensNomes: Array.from(
-          new Set([...entryA.itensNomes, ...(entryB?.itensNomes ?? [])]),
-        ),
-      });
-    } else {
-      resultado.push({
-        key: reverseKey,
-        pagadorNome: entryB!.devedorNome,
-        recebedorNome: entryB!.credorNome,
-        valor: Math.abs(diferenca),
-        itensNomes: Array.from(
-          new Set([...entryA.itensNomes, ...(entryB?.itensNomes ?? [])]),
-        ),
+    if (transfer >= 0.005) {
+      // Filtra apenas os itens que o devedor realmente consumiu/participou
+      // (ou os que o credor comprou, caso o devedor não tenha itens próprios)
+      const itensEmComum = Array.from(dev.itens).filter((nomeItem) =>
+        cred.itens.has(nomeItem),
+      );
+      const itensFiltrados =
+        itensEmComum.length > 0
+          ? itensEmComum
+          : dev.itens.size > 0
+            ? Array.from(dev.itens)
+            : Array.from(cred.itens);
+
+      obrigacoes.push({
+        key: `${dev.pessoaId}->${cred.pessoaId}`,
+        pagadorNome: dev.nome,
+        recebedorNome: cred.nome,
+        valor: transfer,
+        itensNomes: itensFiltrados,
       });
     }
+
+    dev.valor -= transfer;
+    cred.valor -= transfer;
+
+    if (dev.valor < 0.005) i++;
+    if (cred.valor < 0.005) j++;
   }
 
-  return resultado;
+  return obrigacoes;
 }
