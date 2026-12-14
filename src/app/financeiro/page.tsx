@@ -6,7 +6,11 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "react-toastify";
 import { z } from "zod";
 import { Button, Card, Modal, Select, Tabs, TextField } from "@/components/ui";
-import { calcularObrigacoesPagamento } from "@/utils/compensacao";
+import {
+  calcularObrigacoesPagamento,
+  DivisaoItemFatia,
+  getDivisoesEfetivas,
+} from "@/utils/compensacao";
 
 type AbaFinanceiro = "ESTADIA" | "MERCADO" | "ESPETO" | "ETC";
 type CategoriaItem = "MERCADO" | "ESPETO" | "ETC";
@@ -36,6 +40,7 @@ interface ItemFinanceiroDTO {
   compradoPorIds?: string[];
   divididoPor?: { id: string; nome: string }[];
   divididoPorIds?: string[];
+  divisoes?: DivisaoItemFatia[];
 }
 
 const ABAS_FINANCEIRO = [
@@ -58,6 +63,15 @@ const itemFinanceiroSchema = z.object({
     .positive("A quantidade deve ser maior que zero."),
   preco: z.coerce.number().min(0, "O preço não pode ser negativo."),
   compradoPorIds: z.array(z.string()),
+  divisoes: z.array(
+    z.object({
+      id: z.string().optional(),
+      quantidade: z.coerce
+        .number()
+        .positive("Quantidade da fatia deve ser > 0."),
+      pessoaIds: z.array(z.string()).min(1, "Selecione ao menos 1 pessoa."),
+    }),
+  ),
 });
 
 type ItemFinanceiroFormValues = z.infer<typeof itemFinanceiroSchema>;
@@ -107,6 +121,7 @@ export default function FinanceiroPage() {
   const [activeTab, setActiveTab] = useState<AbaFinanceiro>("ESTADIA");
   const [selectedPessoa, setSelectedPessoa] = useState<PessoaDTO | null>(null);
 
+  // Grupo geral de pessoas que dividem/pagam o restante na categoria
   const [divisaoPorCategoria, setDivisaoPorCategoria] = useState<
     Record<CategoriaItem, string[]>
   >({
@@ -122,17 +137,25 @@ export default function FinanceiroPage() {
     ETC: "",
   });
 
+  // Modal de CRUD de item
   const [itemModalCategoria, setItemModalCategoria] =
     useState<CategoriaItem | null>(null);
   const [editingItem, setEditingItem] = useState<ItemFinanceiroDTO | null>(
     null,
   );
   const [selectCompradorId, setSelectCompradorId] = useState("");
+
+  // Nova fatia parcial dentro do modal (ex: 20 unidades para 5 pessoas)
+  const [novaFatiaQtd, setNovaFatiaQtd] = useState<number>(1);
+  const [novaFatiaPessoaId, setNovaFatiaPessoaId] = useState("");
+  const [novaFatiaPessoaIds, setNovaFatiaPessoaIds] = useState<string[]>([]);
+
   const [itemForm, setItemForm] = useState<ItemFinanceiroFormValues>({
     nome: "",
     quantidade: 1,
     preco: 0,
     compradoPorIds: [],
+    divisoes: [],
   });
   const [itemErrors, setItemErrors] = useState<
     Partial<Record<keyof ItemFinanceiroFormValues, string>>
@@ -299,6 +322,11 @@ export default function FinanceiroPage() {
       for (const pid of getItemDivisaoIds(item)) {
         inferredIds.add(pid);
       }
+      for (const fatia of item.divisoes ?? []) {
+        for (const pid of fatia.pessoaIds) {
+          inferredIds.add(pid);
+        }
+      }
     }
     return pessoas.filter((p) => inferredIds.has(p.id));
   }
@@ -350,15 +378,77 @@ export default function FinanceiroPage() {
     }));
   }
 
+  function handleAddPessoaNaNovaFatia() {
+    if (!novaFatiaPessoaId) return;
+    if (novaFatiaPessoaIds.includes(novaFatiaPessoaId)) {
+      toast.warn("Essa pessoa já está na fatia.");
+      return;
+    }
+    setNovaFatiaPessoaIds((prev) => [...prev, novaFatiaPessoaId]);
+    setNovaFatiaPessoaId("");
+  }
+
+  function handleRemovePessoaDaNovaFatia(pessoaId: string) {
+    setNovaFatiaPessoaIds((prev) => prev.filter((id) => id !== pessoaId));
+  }
+
+  function handleAddFatiaNoItem() {
+    const qtd = Number(novaFatiaQtd);
+    if (!qtd || qtd <= 0) {
+      toast.warn("Informe uma quantidade maior que zero para a fatia.");
+      return;
+    }
+    if (novaFatiaPessoaIds.length === 0) {
+      toast.warn("Selecione ao menos uma pessoa para essa fatia.");
+      return;
+    }
+
+    const somaAtual = itemForm.divisoes.reduce(
+      (acc, f) => acc + Number(f.quantidade || 0),
+      0,
+    );
+    if (somaAtual + qtd > Number(itemForm.quantidade || 0)) {
+      toast.warn(
+        "A soma das quantidades das fatias não pode ultrapassar a quantidade total do item.",
+      );
+      return;
+    }
+
+    const nova: DivisaoItemFatia = {
+      id: `${Date.now()}-${itemForm.divisoes.length}`,
+      quantidade: qtd,
+      pessoaIds: novaFatiaPessoaIds,
+    };
+
+    setItemForm((prev) => ({
+      ...prev,
+      divisoes: [...prev.divisoes, nova],
+    }));
+    setNovaFatiaQtd(1);
+    setNovaFatiaPessoaIds([]);
+    setNovaFatiaPessoaId("");
+  }
+
+  function handleRemoveFatiaNoItem(index: number) {
+    setItemForm((prev) => ({
+      ...prev,
+      divisoes: prev.divisoes.filter((_, idx) => idx !== index),
+    }));
+  }
+
   function handleOpenCreateItem(categoria: CategoriaItem) {
     setItemModalCategoria(categoria);
     setEditingItem(null);
     setSelectCompradorId("");
+    setNovaFatiaQtd(1);
+    setNovaFatiaPessoaId("");
+    setNovaFatiaPessoaIds([]);
     setItemForm({
       nome: "",
       quantidade: 1,
       preco: 0,
       compradoPorIds: [],
+      divisoes: [],
     });
     setItemErrors({});
     setConfirmDeleteItem(false);
@@ -371,11 +461,15 @@ export default function FinanceiroPage() {
     setItemModalCategoria(categoria);
     setEditingItem(item);
     setSelectCompradorId("");
+    setNovaFatiaQtd(1);
+    setNovaFatiaPessoaId("");
+    setNovaFatiaPessoaIds([]);
     setItemForm({
       nome: item.nome,
       quantidade: item.quantidade,
       preco: item.preco,
       compradoPorIds: getItemCompradorIds(item),
+      divisoes: item.divisoes ?? [],
     });
     const itemDivIds = getItemDivisaoIds(item);
     if (itemDivIds.length > 0) {
@@ -393,6 +487,9 @@ export default function FinanceiroPage() {
     setItemModalCategoria(null);
     setEditingItem(null);
     setSelectCompradorId("");
+    setNovaFatiaQtd(1);
+    setNovaFatiaPessoaId("");
+    setNovaFatiaPessoaIds([]);
     setItemErrors({});
     setConfirmDeleteItem(false);
   }
@@ -479,7 +576,7 @@ export default function FinanceiroPage() {
           </Button>
         </div>
 
-        {/* Resumo Total + Pagadores */}
+        {/* Resumo Total + Grupo Padrão / Restante */}
         <Card className="space-y-4">
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
             <div>
@@ -490,7 +587,7 @@ export default function FinanceiroPage() {
             </div>
             <div>
               <span className="block text-xs text-gray-500">
-                Quem vai pagar ({pagadoresSelecionados.length})
+                Grupo geral / restante ({pagadoresSelecionados.length})
               </span>
               <strong className="text-base font-semibold text-gray-900">
                 {pagadoresSelecionados.length > 0
@@ -502,7 +599,7 @@ export default function FinanceiroPage() {
             </div>
             <div>
               <span className="block text-xs text-gray-500">
-                Valor médio por pessoa
+                Média geral da aba
               </span>
               <strong className="text-xl font-bold text-indigo-600">
                 {formatCurrency(valorPorPessoa)}
@@ -514,7 +611,7 @@ export default function FinanceiroPage() {
             <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
               <div className="flex-1">
                 <Select
-                  label="Escolher ou adicionar pessoas que vão pagar"
+                  label="Pessoas para o restante / divisão geral"
                   placeholder="Selecione uma pessoa cadastrada"
                   options={optionsDisponiveis}
                   value={selectAddPessoaId[categoria]}
@@ -532,7 +629,7 @@ export default function FinanceiroPage() {
                 onClick={() => handleAddPessoaDivisao(categoria)}
                 disabled={!selectAddPessoaId[categoria]}
               >
-                + Incluir pagador
+                + Incluir pessoa
               </Button>
             </div>
 
@@ -568,7 +665,7 @@ export default function FinanceiroPage() {
               Resumo líquido: quem paga e para quem
             </h3>
             <span className="text-xs text-gray-500">
-              Valores cruzados compensados automaticamente
+              Fatias parciais e dívidas cruzadas compensadas
             </span>
           </div>
 
@@ -608,7 +705,7 @@ export default function FinanceiroPage() {
             {[1, 2, 3].map((n) => (
               <div
                 key={n}
-                className="h-32 animate-pulse rounded-xl border border-gray-200 bg-white p-4"
+                className="h-36 animate-pulse rounded-xl border border-gray-200 bg-white p-4"
               />
             ))}
           </div>
@@ -648,6 +745,10 @@ export default function FinanceiroPage() {
               const compradoresNomes = compradorIds.map((id) =>
                 getPessoaNomeById(id),
               );
+              const fatiasEfetivas = getDivisoesEfetivas(
+                item,
+                pagadoresSelecionados.map((p) => p.id),
+              );
 
               return (
                 <Card
@@ -655,7 +756,7 @@ export default function FinanceiroPage() {
                   onClick={() => handleOpenEditItem(categoria, item)}
                   className="flex flex-col justify-between gap-3"
                 >
-                  <div className="space-y-1.5">
+                  <div className="space-y-2">
                     <div className="flex items-start justify-between gap-2">
                       <h3 className="text-base font-semibold text-gray-900">
                         {item.nome}
@@ -673,6 +774,22 @@ export default function FinanceiroPage() {
                           : "Não informado"}
                       </strong>
                     </p>
+
+                    {fatiasEfetivas.length > 0 && (
+                      <div className="space-y-1 pt-1">
+                        {fatiasEfetivas.map((f, idx) => (
+                          <p
+                            key={f.id ?? idx}
+                            className="rounded bg-indigo-50/80 px-2 py-1 text-[11px] text-indigo-800"
+                          >
+                            <strong>{f.quantidade}</strong> un. para{" "}
+                            <strong>{f.pessoaIds.length}</strong>{" "}
+                            {f.pessoaIds.length === 1 ? "pessoa" : "pessoas"} (
+                            {f.pessoaIds.map(getPessoaNomeById).join(", ")})
+                          </p>
+                        ))}
+                      </div>
+                    )}
                   </div>
 
                   <div className="flex items-center justify-between border-t border-gray-100 pt-3 text-sm">
@@ -696,6 +813,19 @@ export default function FinanceiroPage() {
     .filter((p) => !itemForm.compradoPorIds.includes(p.id))
     .map((p) => ({ value: p.id, label: p.nome }));
 
+  const fatiaPessoasOptions = pessoas
+    .filter((p) => !novaFatiaPessoaIds.includes(p.id))
+    .map((p) => ({ value: p.id, label: p.nome }));
+
+  const somaFatiasModal = itemForm.divisoes.reduce(
+    (acc, f) => acc + Number(f.quantidade || 0),
+    0,
+  );
+  const restanteModal = Math.max(
+    0,
+    Number(itemForm.quantidade || 0) - somaFatiasModal,
+  );
+
   return (
     <main className="min-h-screen bg-gray-50 px-4 py-8 sm:px-6 lg:px-8">
       <div className="mx-auto max-w-5xl space-y-6">
@@ -711,7 +841,7 @@ export default function FinanceiroPage() {
           </h1>
           <p className="text-sm text-gray-600">
             Controle de Estadia, Mercado (itens comprados), Espeto e Etc, com
-            múltiplos compradores, divisão expansível e acerto líquido.
+            divisão parcial por quantidade e acerto líquido.
           </p>
         </div>
 
@@ -721,7 +851,6 @@ export default function FinanceiroPage() {
           onChange={(tab) => setActiveTab(tab)}
         />
 
-        {/* ABA ESTADIA */}
         {activeTab === "ESTADIA" && (
           <section aria-label="Financeiro - Estadia" className="space-y-6">
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -812,32 +941,29 @@ export default function FinanceiroPage() {
           </section>
         )}
 
-        {/* ABA MERCADO */}
         {activeTab === "MERCADO" &&
           renderSecaoItensComDivisao(
             "MERCADO",
             "Mercado — Itens Comprados",
-            "Itens de mercado já comprados, com múltiplos compradores, divisão expansível e acerto líquido.",
+            "Itens de mercado comprados, com divisão parcial por quantidade e acerto líquido.",
             itensMercadoComprados,
             "+ Adicionar item de mercado",
           )}
 
-        {/* ABA ESPETO */}
         {activeTab === "ESPETO" &&
           renderSecaoItensComDivisao(
             "ESPETO",
             "Espeto",
-            "Itens de espeto com múltiplos compradores, divisão expansível, acerto líquido e CRUD completo.",
+            "Itens de espeto com divisão parcial por quantidade, acerto líquido e CRUD completo.",
             itensEspeto,
             "+ Adicionar item de espeto",
           )}
 
-        {/* ABA ETC */}
         {activeTab === "ETC" &&
           renderSecaoItensComDivisao(
             "ETC",
             "Etc",
-            "Outros itens diversos com múltiplos compradores, divisão expansível, acerto líquido e CRUD completo.",
+            "Outros itens diversos com divisão parcial por quantidade, acerto líquido e CRUD completo.",
             itensEtc,
             "+ Adicionar item em Etc",
           )}
@@ -899,6 +1025,7 @@ export default function FinanceiroPage() {
             ? `Editar item (${itemModalCategoria})`
             : `Novo item (${itemModalCategoria ?? ""})`
         }
+        size="lg"
         footer={
           <>
             {editingItem && (
@@ -941,7 +1068,7 @@ export default function FinanceiroPage() {
         >
           <TextField
             label="Nome do item"
-            placeholder="Ex: Picanha, Gelo, Carvão"
+            placeholder="Ex: Cerveja / Espetinho / Gelo"
             value={itemForm.nome}
             onChange={(e) => {
               setItemForm((prev) => ({ ...prev, nome: e.target.value }));
@@ -954,7 +1081,7 @@ export default function FinanceiroPage() {
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <TextField
-              label="Quantidade"
+              label="Quantidade total"
               type="number"
               step="any"
               min="0"
@@ -990,6 +1117,7 @@ export default function FinanceiroPage() {
             />
           </div>
 
+          {/* Compradores */}
           <div className="space-y-2.5 border-t border-gray-100 pt-2">
             <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
               <div className="flex-1">
@@ -1028,6 +1156,96 @@ export default function FinanceiroPage() {
                       ×
                     </button>
                   </span>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Divisão parcial por quantidade */}
+          <div className="space-y-3 border-t border-gray-100 pt-3">
+            <div className="flex items-center justify-between">
+              <span className="text-sm font-semibold text-gray-900">
+                Divisão por quantidade (opcional)
+              </span>
+              <span className="text-xs text-gray-500">
+                Restante não fatiado: <strong>{restanteModal}</strong> un.
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 items-end gap-2 sm:grid-cols-3">
+              <TextField
+                label="Qtd. da fatia"
+                type="number"
+                step="any"
+                min="0"
+                value={novaFatiaQtd}
+                onChange={(e) =>
+                  setNovaFatiaQtd(e.target.value as unknown as number)
+                }
+              />
+
+              <Select
+                label="Pessoa da fatia"
+                placeholder="Escolha pessoa"
+                options={fatiaPessoasOptions}
+                value={novaFatiaPessoaId}
+                onChange={(e) => setNovaFatiaPessoaId(e.target.value)}
+              />
+
+              <Button
+                type="button"
+                variant="secondary"
+                onClick={handleAddPessoaNaNovaFatia}
+                disabled={!novaFatiaPessoaId}
+              >
+                + Pessoa na fatia
+              </Button>
+            </div>
+
+            {novaFatiaPessoaIds.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2">
+                {novaFatiaPessoaIds.map((pid) => (
+                  <span
+                    key={pid}
+                    className="inline-flex items-center gap-1.5 rounded-full bg-gray-100 px-2.5 py-1 text-xs text-gray-800"
+                  >
+                    <span>{getPessoaNomeById(pid)}</span>
+                    <button
+                      type="button"
+                      onClick={() => handleRemovePessoaDaNovaFatia(pid)}
+                      className="leading-none font-bold text-gray-600 hover:text-red-600"
+                    >
+                      ×
+                    </button>
+                  </span>
+                ))}
+                <Button type="button" size="sm" onClick={handleAddFatiaNoItem}>
+                  Salvar fatia ({novaFatiaQtd} un.)
+                </Button>
+              </div>
+            )}
+
+            {itemForm.divisoes.length > 0 && (
+              <div className="space-y-1.5">
+                {itemForm.divisoes.map((fatia, index) => (
+                  <div
+                    key={fatia.id ?? index}
+                    className="flex items-center justify-between rounded-lg border border-indigo-100 bg-indigo-50/70 px-3 py-2 text-xs"
+                  >
+                    <div>
+                      <strong>{fatia.quantidade}</strong> un. divididas entre{" "}
+                      <strong>{fatia.pessoaIds.length}</strong>{" "}
+                      {fatia.pessoaIds.length === 1 ? "pessoa" : "pessoas"} (
+                      {fatia.pessoaIds.map(getPessoaNomeById).join(", ")})
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveFatiaNoItem(index)}
+                      className="ml-2 font-medium text-red-600 hover:text-red-800"
+                    >
+                      Remover
+                    </button>
+                  </div>
                 ))}
               </div>
             )}

@@ -2,6 +2,16 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 
+const divisaoFatiaSchema = z.object({
+  id: z.string().optional(),
+  quantidade: z.coerce
+    .number()
+    .positive("A quantidade da fatia deve ser maior que zero."),
+  pessoaIds: z
+    .array(z.string().min(1))
+    .min(1, "Selecione ao menos uma pessoa na fatia."),
+});
+
 const createItemSchema = z
   .object({
     nome: z.string().trim().min(1, "Informe o nome do item."),
@@ -13,9 +23,10 @@ const createItemSchema = z
       .enum(["COMPRAR", "COMPRADO", "BUSCANDO", "NO_CARRINHO"])
       .default("COMPRAR"),
     categoria: z.enum(["MERCADO", "ESPETO", "ETC"]).default("MERCADO"),
-    buscadoPorId: z.string().uuid().optional().nullable(),
-    compradoPorIds: z.array(z.string().uuid()).optional(),
-    divididoPorIds: z.array(z.string().uuid()).optional(),
+    buscadoPorId: z.string().min(1).optional().nullable(),
+    compradoPorIds: z.array(z.string().min(1)).optional(),
+    divididoPorIds: z.array(z.string().min(1)).optional(),
+    divisoes: z.array(divisaoFatiaSchema).optional(),
   })
   .superRefine((data, ctx) => {
     if (data.status === "BUSCANDO" && !data.buscadoPorId) {
@@ -27,10 +38,28 @@ const createItemSchema = z
     }
   });
 
+function normalizeDivisoes(raw: unknown) {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter(
+      (f): f is { id?: string; quantidade: number; pessoaIds: string[] } =>
+        Boolean(f) &&
+        typeof f === "object" &&
+        Number((f as { quantidade?: unknown }).quantidade) > 0 &&
+        Array.isArray((f as { pessoaIds?: unknown }).pessoaIds),
+    )
+    .map((f, idx) => ({
+      id: f.id ?? `fatia-${idx}`,
+      quantidade: Number(f.quantidade),
+      pessoaIds: f.pessoaIds.map(String),
+    }));
+}
+
 function serializeItem(item: any) {
   return {
     ...item,
     preco: Number(item.preco),
+    divisoes: normalizeDivisoes(item.divisoes),
     compradoPorIds: item.compradoPor?.map((p: { id: string }) => p.id) ?? [],
     divididoPorIds: item.divididoPor?.map((p: { id: string }) => p.id) ?? [],
   };
@@ -69,14 +98,13 @@ export async function POST(request: Request) {
       );
     }
 
-    const { divididoPorIds, compradoPorIds, buscadoPorId, ...rest } =
+    const { divididoPorIds, compradoPorIds, buscadoPorId, divisoes, ...rest } =
       parsed.data;
-    const resolvedBuscadoPorId =
-      rest.status === "BUSCANDO" ? (buscadoPorId ?? null) : null;
 
     const dataCreate: any = {
       ...rest,
-      buscadoPorId: resolvedBuscadoPorId,
+      buscadoPorId: rest.status === "BUSCANDO" ? (buscadoPorId ?? null) : null,
+      divisoes: divisoes ?? [],
     };
 
     if (compradoPorIds && compradoPorIds.length > 0) {

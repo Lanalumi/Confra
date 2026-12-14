@@ -33,6 +33,7 @@ model Item {
   preco        Decimal       @db.Decimal(10, 2)
   status       StatusItem    @default(COMPRAR)
   categoria    CategoriaItem @default(MERCADO)
+  divisoes     Json?
   buscadoPorId String?
   buscadoPor   Pessoa?       @relation("ItensBuscadosPorPessoa", fields: [buscadoPorId], references: [id], onDelete: SetNull)
   compradoPor  Pessoa[]      @relation("CompradoresItemPessoa")
