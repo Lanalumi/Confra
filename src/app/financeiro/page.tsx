@@ -6,6 +6,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "react-toastify";
 import { z } from "zod";
 import { Button, Card, Modal, Select, Tabs, TextField } from "@/components/ui";
+import { calcularObrigacoesPagamento } from "@/utils/compensacao";
 
 type AbaFinanceiro = "ESTADIA" | "MERCADO" | "ESPETO" | "ETC";
 type CategoriaItem = "MERCADO" | "ESPETO" | "ETC";
@@ -31,18 +32,10 @@ interface ItemFinanceiroDTO {
   preco: number;
   status: StatusItem;
   categoria: CategoriaItem;
-  compradoPorId?: string | null;
-  compradoPor?: { id: string; nome: string } | null;
+  compradoPor?: { id: string; nome: string }[];
+  compradoPorIds?: string[];
   divididoPor?: { id: string; nome: string }[];
   divididoPorIds?: string[];
-}
-
-interface ObrigacaoPagamento {
-  key: string;
-  pagadorNome: string;
-  recebedorNome: string;
-  valor: number;
-  itensNomes: string[];
 }
 
 const ABAS_FINANCEIRO = [
@@ -64,7 +57,7 @@ const itemFinanceiroSchema = z.object({
     .number()
     .positive("A quantidade deve ser maior que zero."),
   preco: z.coerce.number().min(0, "O preço não pode ser negativo."),
-  compradoPorId: z.string().optional().nullable(),
+  compradoPorIds: z.array(z.string()),
 });
 
 type ItemFinanceiroFormValues = z.infer<typeof itemFinanceiroSchema>;
@@ -74,6 +67,16 @@ function formatCurrency(value: number): string {
     style: "currency",
     currency: "BRL",
   });
+}
+
+function getItemCompradorIds(item: ItemFinanceiroDTO): string[] {
+  if (item.compradoPorIds && item.compradoPorIds.length > 0) {
+    return item.compradoPorIds;
+  }
+  if (item.compradoPor && item.compradoPor.length > 0) {
+    return item.compradoPor.map((p) => p.id);
+  }
+  return [];
 }
 
 function getItemDivisaoIds(item: ItemFinanceiroDTO): string[] {
@@ -102,11 +105,8 @@ export default function FinanceiroPage() {
   const queryClient = useQueryClient();
 
   const [activeTab, setActiveTab] = useState<AbaFinanceiro>("ESTADIA");
-
-  // Estadia modal state (consulta de valores)
   const [selectedPessoa, setSelectedPessoa] = useState<PessoaDTO | null>(null);
 
-  // Pessoas que vão pagar/dividir por categoria
   const [divisaoPorCategoria, setDivisaoPorCategoria] = useState<
     Record<CategoriaItem, string[]>
   >({
@@ -122,17 +122,17 @@ export default function FinanceiroPage() {
     ETC: "",
   });
 
-  // Modal de CRUD de item (Mercado, Espeto e Etc)
   const [itemModalCategoria, setItemModalCategoria] =
     useState<CategoriaItem | null>(null);
   const [editingItem, setEditingItem] = useState<ItemFinanceiroDTO | null>(
     null,
   );
+  const [selectCompradorId, setSelectCompradorId] = useState("");
   const [itemForm, setItemForm] = useState<ItemFinanceiroFormValues>({
     nome: "",
     quantidade: 1,
     preco: 0,
-    compradoPorId: "",
+    compradoPorIds: [],
   });
   const [itemErrors, setItemErrors] = useState<
     Partial<Record<keyof ItemFinanceiroFormValues, string>>
@@ -170,7 +170,6 @@ export default function FinanceiroPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           ...payload,
-          compradoPorId: payload.compradoPorId || null,
           categoria,
           status: "COMPRADO",
           divididoPorIds: divisaoPorCategoria[categoria],
@@ -204,7 +203,6 @@ export default function FinanceiroPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           ...payload,
-          compradoPorId: payload.compradoPorId || null,
           categoria,
           status: "COMPRADO",
           divididoPorIds: divisaoPorCategoria[categoria],
@@ -272,9 +270,12 @@ export default function FinanceiroPage() {
     [pessoas],
   );
 
-  function getPessoaNomeById(id?: string | null): string | null {
-    if (!id) return null;
-    return pessoas.find((p) => p.id === id)?.nome ?? null;
+  function getPessoaNomeById(id: string): string {
+    return (
+      pessoas.find((p) => p.id === id)?.nome ??
+      editingItem?.compradoPor?.find((p) => p.id === id)?.nome ??
+      "Pessoa"
+    );
   }
 
   function getTotalCategoria(lista: ItemFinanceiroDTO[]): number {
@@ -300,55 +301,6 @@ export default function FinanceiroPage() {
       }
     }
     return pessoas.filter((p) => inferredIds.has(p.id));
-  }
-
-  function calcularObrigacoesPagamento(
-    categoria: CategoriaItem,
-    listaItens: ItemFinanceiroDTO[],
-    pagadoresPadrao: PessoaDTO[],
-  ): ObrigacaoPagamento[] {
-    const mapa = new Map<string, ObrigacaoPagamento>();
-
-    for (const item of listaItens) {
-      const compradorId = item.compradoPorId ?? item.compradoPor?.id ?? null;
-      const recebedorNome =
-        item.compradoPor?.nome ?? getPessoaNomeById(compradorId);
-      if (!compradorId || !recebedorNome) continue;
-
-      const itemDivIds = getItemDivisaoIds(item);
-      const pagadoresDoItem =
-        itemDivIds.length > 0
-          ? pessoas.filter((p) => itemDivIds.includes(p.id))
-          : pagadoresPadrao;
-
-      if (pagadoresDoItem.length === 0) continue;
-
-      const subtotal = Number(item.preco || 0) * Number(item.quantidade || 1);
-      const parcelaPorPessoa = subtotal / pagadoresDoItem.length;
-
-      for (const pagador of pagadoresDoItem) {
-        if (pagador.id === compradorId || parcelaPorPessoa <= 0) continue;
-
-        const key = `${pagador.id}->${compradorId}`;
-        const existente = mapa.get(key);
-        if (existente) {
-          existente.valor += parcelaPorPessoa;
-          if (!existente.itensNomes.includes(item.nome)) {
-            existente.itensNomes.push(item.nome);
-          }
-        } else {
-          mapa.set(key, {
-            key,
-            pagadorNome: pagador.nome,
-            recebedorNome,
-            valor: parcelaPorPessoa,
-            itensNomes: [item.nome],
-          });
-        }
-      }
-    }
-
-    return Array.from(mapa.values());
   }
 
   function handleAddPessoaDivisao(categoria: CategoriaItem) {
@@ -378,14 +330,35 @@ export default function FinanceiroPage() {
     }));
   }
 
+  function handleAddCompradorNoItem() {
+    if (!selectCompradorId) return;
+    if (itemForm.compradoPorIds.includes(selectCompradorId)) {
+      toast.warn("Essa pessoa já consta como compradora deste item.");
+      return;
+    }
+    setItemForm((prev) => ({
+      ...prev,
+      compradoPorIds: [...prev.compradoPorIds, selectCompradorId],
+    }));
+    setSelectCompradorId("");
+  }
+
+  function handleRemoveCompradorNoItem(pessoaId: string) {
+    setItemForm((prev) => ({
+      ...prev,
+      compradoPorIds: prev.compradoPorIds.filter((id) => id !== pessoaId),
+    }));
+  }
+
   function handleOpenCreateItem(categoria: CategoriaItem) {
     setItemModalCategoria(categoria);
     setEditingItem(null);
+    setSelectCompradorId("");
     setItemForm({
       nome: "",
       quantidade: 1,
       preco: 0,
-      compradoPorId: pessoas[0]?.id ?? "",
+      compradoPorIds: [],
     });
     setItemErrors({});
     setConfirmDeleteItem(false);
@@ -397,11 +370,12 @@ export default function FinanceiroPage() {
   ) {
     setItemModalCategoria(categoria);
     setEditingItem(item);
+    setSelectCompradorId("");
     setItemForm({
       nome: item.nome,
       quantidade: item.quantidade,
       preco: item.preco,
-      compradoPorId: item.compradoPorId ?? item.compradoPor?.id ?? "",
+      compradoPorIds: getItemCompradorIds(item),
     });
     const itemDivIds = getItemDivisaoIds(item);
     if (itemDivIds.length > 0) {
@@ -418,6 +392,7 @@ export default function FinanceiroPage() {
     if (isMutatingItem) return;
     setItemModalCategoria(null);
     setEditingItem(null);
+    setSelectCompradorId("");
     setItemErrors({});
     setConfirmDeleteItem(false);
   }
@@ -483,9 +458,9 @@ export default function FinanceiroPage() {
         : 0;
 
     const obrigacoes = calcularObrigacoesPagamento(
-      categoria,
       lista,
       pagadoresSelecionados,
+      pessoas,
     );
 
     const optionsDisponiveis = pessoas
@@ -504,7 +479,7 @@ export default function FinanceiroPage() {
           </Button>
         </div>
 
-        {/* Resumo Total + Pessoas que Vão Pagar */}
+        {/* Resumo Total + Pagadores */}
         <Card className="space-y-4">
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
             <div>
@@ -539,7 +514,7 @@ export default function FinanceiroPage() {
             <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
               <div className="flex-1">
                 <Select
-                  label="Escolher pessoas que vão pagar"
+                  label="Escolher ou adicionar pessoas que vão pagar"
                   placeholder="Selecione uma pessoa cadastrada"
                   options={optionsDisponiveis}
                   value={selectAddPessoaId[categoria]}
@@ -586,21 +561,20 @@ export default function FinanceiroPage() {
           </div>
         </Card>
 
-        {/* Quem vai pagar quanto e para quem */}
+        {/* Resumo Líquido Compensado */}
         <Card className="space-y-3">
           <div className="flex items-center justify-between">
             <h3 className="text-sm font-semibold text-gray-900">
-              Quem vai pagar e para quem
+              Resumo líquido: quem paga e para quem
             </h3>
             <span className="text-xs text-gray-500">
-              Baseado em quem comprou cada item
+              Valores cruzados compensados automaticamente
             </span>
           </div>
 
           {obrigacoes.length === 0 ? (
             <p className="text-xs text-gray-500">
-              Defina quem comprou os itens e quem vai pagar para visualizar os
-              acertos.
+              Nenhuma pendência líquida entre as pessoas nesta aba.
             </p>
           ) : (
             <div className="divide-y divide-gray-100">
@@ -628,6 +602,7 @@ export default function FinanceiroPage() {
           )}
         </Card>
 
+        {/* Lista de Cards de Itens */}
         {isLoadingItens ? (
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
             {[1, 2, 3].map((n) => (
@@ -669,8 +644,10 @@ export default function FinanceiroPage() {
             {lista.map((item) => {
               const subtotal =
                 Number(item.preco || 0) * Number(item.quantidade || 1);
-              const compradorNome =
-                item.compradoPor?.nome ?? getPessoaNomeById(item.compradoPorId);
+              const compradorIds = getItemCompradorIds(item);
+              const compradoresNomes = compradorIds.map((id) =>
+                getPessoaNomeById(id),
+              );
 
               return (
                 <Card
@@ -689,9 +666,11 @@ export default function FinanceiroPage() {
                     </div>
 
                     <p className="text-xs text-gray-600">
-                      Comprou:{" "}
+                      Compraram:{" "}
                       <strong className="text-gray-900">
-                        {compradorNome ?? "Não informado"}
+                        {compradoresNomes.length > 0
+                          ? compradoresNomes.join(", ")
+                          : "Não informado"}
                       </strong>
                     </p>
                   </div>
@@ -713,10 +692,9 @@ export default function FinanceiroPage() {
     );
   }
 
-  const pessoaOptions = pessoas.map((p) => ({
-    value: p.id,
-    label: p.nome,
-  }));
+  const compradoresDisponiveisOptions = pessoas
+    .filter((p) => !itemForm.compradoPorIds.includes(p.id))
+    .map((p) => ({ value: p.id, label: p.nome }));
 
   return (
     <main className="min-h-screen bg-gray-50 px-4 py-8 sm:px-6 lg:px-8">
@@ -733,7 +711,7 @@ export default function FinanceiroPage() {
           </h1>
           <p className="text-sm text-gray-600">
             Controle de Estadia, Mercado (itens comprados), Espeto e Etc, com
-            quem comprou, quem vai pagar e para quem.
+            múltiplos compradores, divisão expansível e acerto líquido.
           </p>
         </div>
 
@@ -743,6 +721,7 @@ export default function FinanceiroPage() {
           onChange={(tab) => setActiveTab(tab)}
         />
 
+        {/* ABA ESTADIA */}
         {activeTab === "ESTADIA" && (
           <section aria-label="Financeiro - Estadia" className="space-y-6">
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -833,29 +812,32 @@ export default function FinanceiroPage() {
           </section>
         )}
 
+        {/* ABA MERCADO */}
         {activeTab === "MERCADO" &&
           renderSecaoItensComDivisao(
             "MERCADO",
             "Mercado — Itens Comprados",
-            "Itens de mercado já comprados, com quem comprou, quem vai pagar e para quem.",
+            "Itens de mercado já comprados, com múltiplos compradores, divisão expansível e acerto líquido.",
             itensMercadoComprados,
             "+ Adicionar item de mercado",
           )}
 
+        {/* ABA ESPETO */}
         {activeTab === "ESPETO" &&
           renderSecaoItensComDivisao(
             "ESPETO",
             "Espeto",
-            "Itens de espeto com quem comprou, quem vai pagar, para quem e CRUD completo.",
+            "Itens de espeto com múltiplos compradores, divisão expansível, acerto líquido e CRUD completo.",
             itensEspeto,
             "+ Adicionar item de espeto",
           )}
 
+        {/* ABA ETC */}
         {activeTab === "ETC" &&
           renderSecaoItensComDivisao(
             "ETC",
             "Etc",
-            "Outros itens diversos com quem comprou, quem vai pagar, para quem e CRUD completo.",
+            "Outros itens diversos com múltiplos compradores, divisão expansível, acerto líquido e CRUD completo.",
             itensEtc,
             "+ Adicionar item em Etc",
           )}
@@ -908,7 +890,7 @@ export default function FinanceiroPage() {
         )}
       </Modal>
 
-      {/* Modal de Criar / Editar / Excluir Item (Mercado, Espeto, Etc) */}
+      {/* Modal de Criar / Editar / Excluir Item */}
       <Modal
         isOpen={Boolean(itemModalCategoria)}
         onClose={handleCloseItemModal}
@@ -1008,25 +990,48 @@ export default function FinanceiroPage() {
             />
           </div>
 
-          <Select
-            label="Quem comprou o item?"
-            placeholder="Selecione quem pagou na compra"
-            options={pessoaOptions}
-            value={itemForm.compradoPorId ?? ""}
-            onChange={(e) => {
-              setItemForm((prev) => ({
-                ...prev,
-                compradoPorId: e.target.value,
-              }));
-              if (itemErrors.compradoPorId) {
-                setItemErrors((prev) => ({
-                  ...prev,
-                  compradoPorId: undefined,
-                }));
-              }
-            }}
-            error={itemErrors.compradoPorId}
-          />
+          <div className="space-y-2.5 border-t border-gray-100 pt-2">
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
+              <div className="flex-1">
+                <Select
+                  label="Quem comprou o item? (pode adicionar mais)"
+                  placeholder="Selecione uma pessoa"
+                  options={compradoresDisponiveisOptions}
+                  value={selectCompradorId}
+                  onChange={(e) => setSelectCompradorId(e.target.value)}
+                />
+              </div>
+              <Button
+                type="button"
+                variant="secondary"
+                onClick={handleAddCompradorNoItem}
+                disabled={!selectCompradorId}
+              >
+                + Adicionar comprador
+              </Button>
+            </div>
+
+            {itemForm.compradoPorIds.length > 0 && (
+              <div className="flex flex-wrap gap-2">
+                {itemForm.compradoPorIds.map((pid) => (
+                  <span
+                    key={pid}
+                    className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-medium text-emerald-800"
+                  >
+                    <span>{getPessoaNomeById(pid)}</span>
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveCompradorNoItem(pid)}
+                      className="leading-none font-bold text-emerald-700 hover:text-red-600"
+                      aria-label={`Remover ${getPessoaNomeById(pid)} dos compradores`}
+                    >
+                      ×
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
         </form>
       </Modal>
     </main>

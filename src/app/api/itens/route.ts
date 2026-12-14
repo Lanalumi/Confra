@@ -4,15 +4,17 @@ import { prisma } from "@/lib/prisma";
 
 const createItemSchema = z
   .object({
-    nome: z.string().trim().min(1),
-    quantidade: z.coerce.number().positive(),
-    preco: z.coerce.number().min(0),
+    nome: z.string().trim().min(1, "Informe o nome do item."),
+    quantidade: z.coerce
+      .number()
+      .positive("A quantidade deve ser maior que zero."),
+    preco: z.coerce.number().min(0, "O preço não pode ser negativo."),
     status: z
       .enum(["COMPRAR", "COMPRADO", "BUSCANDO", "NO_CARRINHO"])
       .default("COMPRAR"),
     categoria: z.enum(["MERCADO", "ESPETO", "ETC"]).default("MERCADO"),
     buscadoPorId: z.string().uuid().optional().nullable(),
-    compradoPorId: z.string().uuid().optional().nullable(),
+    compradoPorIds: z.array(z.string().uuid()).optional(),
     divididoPorIds: z.array(z.string().uuid()).optional(),
   })
   .superRefine((data, ctx) => {
@@ -29,6 +31,7 @@ function serializeItem(item: any) {
   return {
     ...item,
     preco: Number(item.preco),
+    compradoPorIds: item.compradoPor?.map((p: { id: string }) => p.id) ?? [],
     divididoPorIds: item.divididoPor?.map((p: { id: string }) => p.id) ?? [],
   };
 }
@@ -66,23 +69,30 @@ export async function POST(request: Request) {
       );
     }
 
-    const { divididoPorIds, buscadoPorId, compradoPorId, ...rest } =
+    const { divididoPorIds, compradoPorIds, buscadoPorId, ...rest } =
       parsed.data;
+    const resolvedBuscadoPorId =
+      rest.status === "BUSCANDO" ? (buscadoPorId ?? null) : null;
+
+    const dataCreate: any = {
+      ...rest,
+      buscadoPorId: resolvedBuscadoPorId,
+    };
+
+    if (compradoPorIds && compradoPorIds.length > 0) {
+      dataCreate.compradoPor = {
+        connect: compradoPorIds.map((id) => ({ id })),
+      };
+    }
+
+    if (divididoPorIds && divididoPorIds.length > 0) {
+      dataCreate.divididoPor = {
+        connect: divididoPorIds.map((id) => ({ id })),
+      };
+    }
 
     const novoItem = await prisma.item.create({
-      data: {
-        ...rest,
-        buscadoPorId:
-          rest.status === "BUSCANDO" ? (buscadoPorId ?? null) : null,
-        compradoPorId: compradoPorId ?? null,
-        ...(divididoPorIds && divididoPorIds.length > 0
-          ? {
-              divididoPor: {
-                connect: divididoPorIds.map((id) => ({ id })),
-              },
-            }
-          : {}),
-      },
+      data: dataCreate,
       include: {
         buscadoPor: { select: { id: true, nome: true } },
         compradoPor: { select: { id: true, nome: true } },
