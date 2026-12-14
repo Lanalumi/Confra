@@ -31,8 +31,18 @@ interface ItemFinanceiroDTO {
   preco: number;
   status: StatusItem;
   categoria: CategoriaItem;
+  compradoPorId?: string | null;
+  compradoPor?: { id: string; nome: string } | null;
   divididoPor?: { id: string; nome: string }[];
   divididoPorIds?: string[];
+}
+
+interface ObrigacaoPagamento {
+  key: string;
+  pagadorNome: string;
+  recebedorNome: string;
+  valor: number;
+  itensNomes: string[];
 }
 
 const ABAS_FINANCEIRO = [
@@ -54,6 +64,7 @@ const itemFinanceiroSchema = z.object({
     .number()
     .positive("A quantidade deve ser maior que zero."),
   preco: z.coerce.number().min(0, "O preço não pode ser negativo."),
+  compradoPorId: z.string().optional().nullable(),
 });
 
 type ItemFinanceiroFormValues = z.infer<typeof itemFinanceiroSchema>;
@@ -95,7 +106,7 @@ export default function FinanceiroPage() {
   // Estadia modal state (consulta de valores)
   const [selectedPessoa, setSelectedPessoa] = useState<PessoaDTO | null>(null);
 
-  // Divisão de pessoas por categoria (Mercado, Espeto, Etc)
+  // Pessoas que vão pagar/dividir por categoria
   const [divisaoPorCategoria, setDivisaoPorCategoria] = useState<
     Record<CategoriaItem, string[]>
   >({
@@ -111,7 +122,7 @@ export default function FinanceiroPage() {
     ETC: "",
   });
 
-  // Modal de CRUD de item (usado em Mercado, Espeto e Etc)
+  // Modal de CRUD de item (Mercado, Espeto e Etc)
   const [itemModalCategoria, setItemModalCategoria] =
     useState<CategoriaItem | null>(null);
   const [editingItem, setEditingItem] = useState<ItemFinanceiroDTO | null>(
@@ -121,6 +132,7 @@ export default function FinanceiroPage() {
     nome: "",
     quantidade: 1,
     preco: 0,
+    compradoPorId: "",
   });
   const [itemErrors, setItemErrors] = useState<
     Partial<Record<keyof ItemFinanceiroFormValues, string>>
@@ -158,6 +170,7 @@ export default function FinanceiroPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           ...payload,
+          compradoPorId: payload.compradoPorId || null,
           categoria,
           status: "COMPRADO",
           divididoPorIds: divisaoPorCategoria[categoria],
@@ -191,6 +204,7 @@ export default function FinanceiroPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           ...payload,
+          compradoPorId: payload.compradoPorId || null,
           categoria,
           status: "COMPRADO",
           divididoPorIds: divisaoPorCategoria[categoria],
@@ -258,6 +272,11 @@ export default function FinanceiroPage() {
     [pessoas],
   );
 
+  function getPessoaNomeById(id?: string | null): string | null {
+    if (!id) return null;
+    return pessoas.find((p) => p.id === id)?.nome ?? null;
+  }
+
   function getTotalCategoria(lista: ItemFinanceiroDTO[]): number {
     return lista.reduce(
       (acc, item) =>
@@ -266,7 +285,7 @@ export default function FinanceiroPage() {
     );
   }
 
-  function getPessoasSelecionadasDaCategoria(
+  function getPagadoresSelecionadosDaCategoria(
     categoria: CategoriaItem,
     listaItens: ItemFinanceiroDTO[],
   ): PessoaDTO[] {
@@ -281,6 +300,55 @@ export default function FinanceiroPage() {
       }
     }
     return pessoas.filter((p) => inferredIds.has(p.id));
+  }
+
+  function calcularObrigacoesPagamento(
+    categoria: CategoriaItem,
+    listaItens: ItemFinanceiroDTO[],
+    pagadoresPadrao: PessoaDTO[],
+  ): ObrigacaoPagamento[] {
+    const mapa = new Map<string, ObrigacaoPagamento>();
+
+    for (const item of listaItens) {
+      const compradorId = item.compradoPorId ?? item.compradoPor?.id ?? null;
+      const recebedorNome =
+        item.compradoPor?.nome ?? getPessoaNomeById(compradorId);
+      if (!compradorId || !recebedorNome) continue;
+
+      const itemDivIds = getItemDivisaoIds(item);
+      const pagadoresDoItem =
+        itemDivIds.length > 0
+          ? pessoas.filter((p) => itemDivIds.includes(p.id))
+          : pagadoresPadrao;
+
+      if (pagadoresDoItem.length === 0) continue;
+
+      const subtotal = Number(item.preco || 0) * Number(item.quantidade || 1);
+      const parcelaPorPessoa = subtotal / pagadoresDoItem.length;
+
+      for (const pagador of pagadoresDoItem) {
+        if (pagador.id === compradorId || parcelaPorPessoa <= 0) continue;
+
+        const key = `${pagador.id}->${compradorId}`;
+        const existente = mapa.get(key);
+        if (existente) {
+          existente.valor += parcelaPorPessoa;
+          if (!existente.itensNomes.includes(item.nome)) {
+            existente.itensNomes.push(item.nome);
+          }
+        } else {
+          mapa.set(key, {
+            key,
+            pagadorNome: pagador.nome,
+            recebedorNome,
+            valor: parcelaPorPessoa,
+            itensNomes: [item.nome],
+          });
+        }
+      }
+    }
+
+    return Array.from(mapa.values());
   }
 
   function handleAddPessoaDivisao(categoria: CategoriaItem) {
@@ -313,7 +381,12 @@ export default function FinanceiroPage() {
   function handleOpenCreateItem(categoria: CategoriaItem) {
     setItemModalCategoria(categoria);
     setEditingItem(null);
-    setItemForm({ nome: "", quantidade: 1, preco: 0 });
+    setItemForm({
+      nome: "",
+      quantidade: 1,
+      preco: 0,
+      compradoPorId: pessoas[0]?.id ?? "",
+    });
     setItemErrors({});
     setConfirmDeleteItem(false);
   }
@@ -328,6 +401,7 @@ export default function FinanceiroPage() {
       nome: item.nome,
       quantidade: item.quantidade,
       preco: item.preco,
+      compradoPorId: item.compradoPorId ?? item.compradoPor?.id ?? "",
     });
     const itemDivIds = getItemDivisaoIds(item);
     if (itemDivIds.length > 0) {
@@ -399,15 +473,23 @@ export default function FinanceiroPage() {
     textoBotaoNovo: string,
   ) {
     const total = getTotalCategoria(lista);
-    const pessoasSelecionadas = getPessoasSelecionadasDaCategoria(
+    const pagadoresSelecionados = getPagadoresSelecionadosDaCategoria(
       categoria,
       lista,
     );
     const valorPorPessoa =
-      pessoasSelecionadas.length > 0 ? total / pessoasSelecionadas.length : 0;
+      pagadoresSelecionados.length > 0
+        ? total / pagadoresSelecionados.length
+        : 0;
+
+    const obrigacoes = calcularObrigacoesPagamento(
+      categoria,
+      lista,
+      pagadoresSelecionados,
+    );
 
     const optionsDisponiveis = pessoas
-      .filter((p) => !pessoasSelecionadas.some((sel) => sel.id === p.id))
+      .filter((p) => !pagadoresSelecionados.some((sel) => sel.id === p.id))
       .map((p) => ({ value: p.id, label: p.nome }));
 
     return (
@@ -422,6 +504,7 @@ export default function FinanceiroPage() {
           </Button>
         </div>
 
+        {/* Resumo Total + Pessoas que Vão Pagar */}
         <Card className="space-y-4">
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
             <div>
@@ -432,19 +515,19 @@ export default function FinanceiroPage() {
             </div>
             <div>
               <span className="block text-xs text-gray-500">
-                Pessoas dividindo ({pessoasSelecionadas.length})
+                Quem vai pagar ({pagadoresSelecionados.length})
               </span>
               <strong className="text-base font-semibold text-gray-900">
-                {pessoasSelecionadas.length > 0
-                  ? `${pessoasSelecionadas.length} ${
-                      pessoasSelecionadas.length === 1 ? "pessoa" : "pessoas"
+                {pagadoresSelecionados.length > 0
+                  ? `${pagadoresSelecionados.length} ${
+                      pagadoresSelecionados.length === 1 ? "pessoa" : "pessoas"
                     }`
                   : "Nenhuma selecionada"}
               </strong>
             </div>
             <div>
               <span className="block text-xs text-gray-500">
-                Valor por pessoa
+                Valor médio por pessoa
               </span>
               <strong className="text-xl font-bold text-indigo-600">
                 {formatCurrency(valorPorPessoa)}
@@ -456,7 +539,7 @@ export default function FinanceiroPage() {
             <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
               <div className="flex-1">
                 <Select
-                  label="Escolher pessoas para dividir o valor"
+                  label="Escolher pessoas que vão pagar"
                   placeholder="Selecione uma pessoa cadastrada"
                   options={optionsDisponiveis}
                   value={selectAddPessoaId[categoria]}
@@ -474,13 +557,13 @@ export default function FinanceiroPage() {
                 onClick={() => handleAddPessoaDivisao(categoria)}
                 disabled={!selectAddPessoaId[categoria]}
               >
-                + Incluir pessoa
+                + Incluir pagador
               </Button>
             </div>
 
-            {pessoasSelecionadas.length > 0 && (
+            {pagadoresSelecionados.length > 0 && (
               <div className="flex flex-wrap gap-2">
-                {pessoasSelecionadas.map((pessoa) => (
+                {pagadoresSelecionados.map((pessoa) => (
                   <span
                     key={pessoa.id}
                     className="inline-flex items-center gap-1.5 rounded-full border border-indigo-200 bg-indigo-50 px-3 py-1 text-xs font-medium text-indigo-800"
@@ -501,6 +584,48 @@ export default function FinanceiroPage() {
               </div>
             )}
           </div>
+        </Card>
+
+        {/* Quem vai pagar quanto e para quem */}
+        <Card className="space-y-3">
+          <div className="flex items-center justify-between">
+            <h3 className="text-sm font-semibold text-gray-900">
+              Quem vai pagar e para quem
+            </h3>
+            <span className="text-xs text-gray-500">
+              Baseado em quem comprou cada item
+            </span>
+          </div>
+
+          {obrigacoes.length === 0 ? (
+            <p className="text-xs text-gray-500">
+              Defina quem comprou os itens e quem vai pagar para visualizar os
+              acertos.
+            </p>
+          ) : (
+            <div className="divide-y divide-gray-100">
+              {obrigacoes.map((ob) => (
+                <div
+                  key={ob.key}
+                  className="flex flex-col gap-1 py-2.5 text-sm sm:flex-row sm:items-center sm:justify-between"
+                >
+                  <div>
+                    <strong className="text-gray-900">{ob.pagadorNome}</strong>{" "}
+                    <span className="text-gray-600">paga para</span>{" "}
+                    <strong className="text-emerald-700">
+                      {ob.recebedorNome}
+                    </strong>
+                    <span className="block text-xs text-gray-500">
+                      Itens: {ob.itensNomes.join(", ")}
+                    </span>
+                  </div>
+                  <strong className="shrink-0 text-base font-bold text-gray-900">
+                    {formatCurrency(ob.valor)}
+                  </strong>
+                </div>
+              ))}
+            </div>
+          )}
         </Card>
 
         {isLoadingItens ? (
@@ -544,19 +669,31 @@ export default function FinanceiroPage() {
             {lista.map((item) => {
               const subtotal =
                 Number(item.preco || 0) * Number(item.quantidade || 1);
+              const compradorNome =
+                item.compradoPor?.nome ?? getPessoaNomeById(item.compradoPorId);
+
               return (
                 <Card
                   key={item.id}
                   onClick={() => handleOpenEditItem(categoria, item)}
                   className="flex flex-col justify-between gap-3"
                 >
-                  <div className="flex items-start justify-between gap-2">
-                    <h3 className="text-base font-semibold text-gray-900">
-                      {item.nome}
-                    </h3>
-                    <span className="rounded-full bg-gray-100 px-2 py-0.5 text-xs font-medium text-gray-700">
-                      Qtd: {item.quantidade}
-                    </span>
+                  <div className="space-y-1.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <h3 className="text-base font-semibold text-gray-900">
+                        {item.nome}
+                      </h3>
+                      <span className="rounded-full bg-gray-100 px-2 py-0.5 text-xs font-medium text-gray-700">
+                        Qtd: {item.quantidade}
+                      </span>
+                    </div>
+
+                    <p className="text-xs text-gray-600">
+                      Comprou:{" "}
+                      <strong className="text-gray-900">
+                        {compradorNome ?? "Não informado"}
+                      </strong>
+                    </p>
                   </div>
 
                   <div className="flex items-center justify-between border-t border-gray-100 pt-3 text-sm">
@@ -576,6 +713,11 @@ export default function FinanceiroPage() {
     );
   }
 
+  const pessoaOptions = pessoas.map((p) => ({
+    value: p.id,
+    label: p.nome,
+  }));
+
   return (
     <main className="min-h-screen bg-gray-50 px-4 py-8 sm:px-6 lg:px-8">
       <div className="mx-auto max-w-5xl space-y-6">
@@ -591,7 +733,7 @@ export default function FinanceiroPage() {
           </h1>
           <p className="text-sm text-gray-600">
             Controle de Estadia, Mercado (itens comprados), Espeto e Etc, com
-            divisão entre pessoas cadastradas.
+            quem comprou, quem vai pagar e para quem.
           </p>
         </div>
 
@@ -695,7 +837,7 @@ export default function FinanceiroPage() {
           renderSecaoItensComDivisao(
             "MERCADO",
             "Mercado — Itens Comprados",
-            "Itens de mercado já comprados, com opção de adicionar um novo item na hora, editar ou excluir.",
+            "Itens de mercado já comprados, com quem comprou, quem vai pagar e para quem.",
             itensMercadoComprados,
             "+ Adicionar item de mercado",
           )}
@@ -704,7 +846,7 @@ export default function FinanceiroPage() {
           renderSecaoItensComDivisao(
             "ESPETO",
             "Espeto",
-            "Itens de espeto com soma total, divisão entre pessoas e CRUD completo.",
+            "Itens de espeto com quem comprou, quem vai pagar, para quem e CRUD completo.",
             itensEspeto,
             "+ Adicionar item de espeto",
           )}
@@ -713,12 +855,13 @@ export default function FinanceiroPage() {
           renderSecaoItensComDivisao(
             "ETC",
             "Etc",
-            "Outros itens diversos com soma total, divisão entre pessoas e CRUD completo.",
+            "Outros itens diversos com quem comprou, quem vai pagar, para quem e CRUD completo.",
             itensEtc,
             "+ Adicionar item em Etc",
           )}
       </div>
 
+      {/* Modal de consulta da pessoa na aba Estadia */}
       <Modal
         isOpen={Boolean(selectedPessoa)}
         onClose={() => setSelectedPessoa(null)}
@@ -765,6 +908,7 @@ export default function FinanceiroPage() {
         )}
       </Modal>
 
+      {/* Modal de Criar / Editar / Excluir Item (Mercado, Espeto, Etc) */}
       <Modal
         isOpen={Boolean(itemModalCategoria)}
         onClose={handleCloseItemModal}
@@ -863,6 +1007,26 @@ export default function FinanceiroPage() {
               error={itemErrors.preco}
             />
           </div>
+
+          <Select
+            label="Quem comprou o item?"
+            placeholder="Selecione quem pagou na compra"
+            options={pessoaOptions}
+            value={itemForm.compradoPorId ?? ""}
+            onChange={(e) => {
+              setItemForm((prev) => ({
+                ...prev,
+                compradoPorId: e.target.value,
+              }));
+              if (itemErrors.compradoPorId) {
+                setItemErrors((prev) => ({
+                  ...prev,
+                  compradoPorId: undefined,
+                }));
+              }
+            }}
+            error={itemErrors.compradoPorId}
+          />
         </form>
       </Modal>
     </main>

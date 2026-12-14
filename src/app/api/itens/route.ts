@@ -12,6 +12,7 @@ const createItemSchema = z
       .default("COMPRAR"),
     categoria: z.enum(["MERCADO", "ESPETO", "ETC"]).default("MERCADO"),
     buscadoPorId: z.string().uuid().optional().nullable(),
+    compradoPorId: z.string().uuid().optional().nullable(),
     divididoPorIds: z.array(z.string().uuid()).optional(),
   })
   .superRefine((data, ctx) => {
@@ -37,6 +38,7 @@ export async function GET() {
     const itens = await prisma.item.findMany({
       include: {
         buscadoPor: { select: { id: true, nome: true } },
+        compradoPor: { select: { id: true, nome: true } },
         divididoPor: { select: { id: true, nome: true } },
       },
       orderBy: { createdAt: "desc" },
@@ -64,13 +66,15 @@ export async function POST(request: Request) {
       );
     }
 
-    const { divididoPorIds, buscadoPorId, ...rest } = parsed.data;
+    const { divididoPorIds, buscadoPorId, compradoPorId, ...rest } =
+      parsed.data;
 
     const novoItem = await prisma.item.create({
       data: {
         ...rest,
         buscadoPorId:
           rest.status === "BUSCANDO" ? (buscadoPorId ?? null) : null,
+        compradoPorId: compradoPorId ?? null,
         ...(divididoPorIds && divididoPorIds.length > 0
           ? {
               divididoPor: {
@@ -81,6 +85,7 @@ export async function POST(request: Request) {
       },
       include: {
         buscadoPor: { select: { id: true, nome: true } },
+        compradoPor: { select: { id: true, nome: true } },
         divididoPor: { select: { id: true, nome: true } },
       },
     });

@@ -9,6 +9,7 @@ const updateItemSchema = z.object({
   status: z.enum(["COMPRAR", "COMPRADO", "BUSCANDO", "NO_CARRINHO"]).optional(),
   categoria: z.enum(["MERCADO", "ESPETO", "ETC"]).optional(),
   buscadoPorId: z.string().uuid().optional().nullable(),
+  compradoPorId: z.string().uuid().optional().nullable(),
   divididoPorIds: z.array(z.string().uuid()).optional(),
 });
 
@@ -36,7 +37,8 @@ export async function PATCH(
       );
     }
 
-    const { divididoPorIds, buscadoPorId, ...rest } = parsed.data;
+    const { divididoPorIds, buscadoPorId, compradoPorId, ...rest } =
+      parsed.data;
 
     const itemAtualizado = await prisma.item.update({
       where: { id },
@@ -50,6 +52,7 @@ export async function PATCH(
           : buscadoPorId !== undefined
             ? { buscadoPorId }
             : {}),
+        ...(compradoPorId !== undefined ? { compradoPorId } : {}),
         ...(divididoPorIds !== undefined
           ? {
               divididoPor: {
@@ -60,6 +63,7 @@ export async function PATCH(
       },
       include: {
         buscadoPor: { select: { id: true, nome: true } },
+        compradoPor: { select: { id: true, nome: true } },
         divididoPor: { select: { id: true, nome: true } },
       },
     });
