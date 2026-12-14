@@ -46,21 +46,23 @@ model Item {
 }
 
 model Pessoa {
-  id             String    @id @default(uuid())
-  nome           String
-  diaChegada     DiaEvento
-  horarioChegada String
-  diaSaida       DiaEvento
-  horarioSaida   String
-  dormir         Boolean   @default(false)
-  valorPago      Decimal   @default(0) @db.Decimal(10, 2)
-  valorAPagar    Decimal   @default(0) @db.Decimal(10, 2)
-  carros         Carro[]   @relation("PassageirosCarro")
-  itensBuscando  Item[]    @relation("ItensBuscadosPorPessoa")
-  itensComprados Item[]    @relation("CompradoresItemPessoa")
-  itensDivididos Item[]    @relation("DivisaoItemPessoa")
-  createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+  id                  String      @id @default(uuid())
+  nome                String
+  diaChegada          DiaEvento
+  horarioChegada      String
+  diaSaida            DiaEvento
+  horarioSaida        String
+  dormir              Boolean     @default(false)
+  valorPago           Decimal     @default(0) @db.Decimal(10, 2)
+  valorAPagar         Decimal     @default(0) @db.Decimal(10, 2)
+  carros              Carro[]     @relation("PassageirosCarro")
+  itensBuscando       Item[]      @relation("ItensBuscadosPorPessoa")
+  itensComprados      Item[]      @relation("CompradoresItemPessoa")
+  itensDivididos      Item[]      @relation("DivisaoItemPessoa")
+  pagamentosFeitos    Pagamento[] @relation("PagamentosFeitosPorPessoa")
+  pagamentosRecebidos Pagamento[] @relation("PagamentosRecebidosPorPessoa")
+  createdAt           DateTime    @default(now())
+  updatedAt           DateTime    @updatedAt
 
   @@map("pessoas")
 }
@@ -88,4 +90,19 @@ model Refeicao {
   updatedAt         DateTime  @updatedAt
 
   @@map("refeicoes")
+}
+
+model Pagamento {
+  id        String        @id @default(uuid())
+  deId      String
+  de        Pessoa        @relation("PagamentosFeitosPorPessoa", fields: [deId], references: [id], onDelete: Cascade)
+  paraId    String
+  para      Pessoa        @relation("PagamentosRecebidosPorPessoa", fields: [paraId], references: [id], onDelete: Cascade)
+  valor     Decimal       @db.Decimal(10, 2)
+  categoria CategoriaItem @default(MERCADO)
+  descricao String?
+  createdAt DateTime      @default(now())
+  updatedAt DateTime      @updatedAt
+
+  @@map("pagamentos")
 }

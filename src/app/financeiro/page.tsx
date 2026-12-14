@@ -10,6 +10,7 @@ import {
   calcularObrigacoesPagamento,
   DivisaoItemFatia,
   getDivisoesEfetivas,
+  ObrigacaoPagamento,
 } from "@/utils/compensacao";
 
 type AbaFinanceiro = "ESTADIA" | "MERCADO" | "ESPETO" | "ETC";
@@ -41,6 +42,17 @@ interface ItemFinanceiroDTO {
   divididoPor?: { id: string; nome: string }[];
   divididoPorIds?: string[];
   divisoes?: DivisaoItemFatia[];
+}
+
+interface PagamentoDTO {
+  id: string;
+  deId: string;
+  paraId: string;
+  valor: number;
+  categoria: CategoriaItem;
+  descricao?: string | null;
+  de?: { id: string; nome: string };
+  para?: { id: string; nome: string };
 }
 
 const ABAS_FINANCEIRO = [
@@ -116,6 +128,12 @@ async function fetchItens(): Promise<ItemFinanceiroDTO[]> {
   return res.json();
 }
 
+async function fetchPagamentos(): Promise<PagamentoDTO[]> {
+  const res = await fetch("/api/pagamentos", { cache: "no-store" });
+  if (!res.ok) throw new Error("Falha ao carregar pagamentos.");
+  return res.json();
+}
+
 export default function FinanceiroPage() {
   const queryClient = useQueryClient();
 
@@ -137,6 +155,19 @@ export default function FinanceiroPage() {
     ETC: "",
   });
 
+  // Form de novo pagamento direto por categoria
+  const [pagamentoFormPorCategoria, setPagamentoFormPorCategoria] = useState<
+    Record<
+      CategoriaItem,
+      { deId: string; paraId: string; valor: string; descricao: string }
+    >
+  >({
+    MERCADO: { deId: "", paraId: "", valor: "", descricao: "" },
+    ESPETO: { deId: "", paraId: "", valor: "", descricao: "" },
+    ETC: { deId: "", paraId: "", valor: "", descricao: "" },
+  });
+
+  // Modal de CRUD de item
   const [itemModalCategoria, setItemModalCategoria] =
     useState<CategoriaItem | null>(null);
   const [editingItem, setEditingItem] = useState<ItemFinanceiroDTO | null>(
@@ -178,6 +209,11 @@ export default function FinanceiroPage() {
   } = useQuery({
     queryKey: ["itens"],
     queryFn: fetchItens,
+  });
+
+  const { data: pagamentos = [] } = useQuery({
+    queryKey: ["pagamentos"],
+    queryFn: fetchPagamentos,
   });
 
   const createItemMutation = useMutation({
@@ -272,6 +308,60 @@ export default function FinanceiroPage() {
     },
   });
 
+  const createPagamentoMutation = useMutation({
+    mutationFn: async (payload: {
+      deId: string;
+      paraId: string;
+      valor: number;
+      categoria: CategoriaItem;
+      descricao?: string;
+    }) => {
+      const res = await fetch("/api/pagamentos", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.error || "Erro ao registrar pagamento.");
+      }
+      return res.json();
+    },
+    onSuccess: (_data, variables) => {
+      queryClient.invalidateQueries({ queryKey: ["pagamentos"] });
+      setPagamentoFormPorCategoria((prev) => ({
+        ...prev,
+        [variables.categoria]: {
+          deId: "",
+          paraId: "",
+          valor: "",
+          descricao: "",
+        },
+      }));
+      toast.success("Pagamento registrado e abatido do saldo!");
+    },
+    onError: (err: Error) => {
+      toast.error(err.message || "Não foi possível registrar o pagamento.");
+    },
+  });
+
+  const deletePagamentoMutation = useMutation({
+    mutationFn: async (id: string) => {
+      const res = await fetch(`/api/pagamentos/${id}`, {
+        method: "DELETE",
+      });
+      if (!res.ok) throw new Error("Erro ao remover pagamento.");
+      return res.json();
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["pagamentos"] });
+      toast.success("Pagamento removido!");
+    },
+    onError: () => {
+      toast.error("Não foi possível remover o pagamento.");
+    },
+  });
+
   const isMutatingItem =
     createItemMutation.isPending ||
     updateItemMutation.isPending ||
@@ -352,6 +442,49 @@ export default function FinanceiroPage() {
       ...prev,
       [categoria]: prev[categoria].filter((id) => id !== pessoaId),
     }));
+  }
+
+  function handleRegistrarPagamentoCategoria(
+    e: React.FormEvent,
+    categoria: CategoriaItem,
+  ) {
+    e.preventDefault();
+    const form = pagamentoFormPorCategoria[categoria];
+    const valorNum = Number(form.valor);
+
+    if (!form.deId || !form.paraId) {
+      toast.warn("Selecione quem pagou e quem recebeu.");
+      return;
+    }
+    if (form.deId === form.paraId) {
+      toast.warn("Quem pagou e quem recebeu devem ser pessoas diferentes.");
+      return;
+    }
+    if (!valorNum || valorNum <= 0) {
+      toast.warn("Informe um valor maior que zero.");
+      return;
+    }
+
+    createPagamentoMutation.mutate({
+      deId: form.deId,
+      paraId: form.paraId,
+      valor: valorNum,
+      categoria,
+      descricao: form.descricao.trim() || undefined,
+    });
+  }
+
+  function handleQuitarObrigacaoDireto(
+    categoria: CategoriaItem,
+    ob: ObrigacaoPagamento,
+  ) {
+    createPagamentoMutation.mutate({
+      deId: ob.pagadorId,
+      paraId: ob.recebedorId,
+      valor: Number(ob.valor.toFixed(2)),
+      categoria,
+      descricao: `Acerto ${categoria.toLowerCase()}`,
+    });
   }
 
   function handleAddCompradorNoItem() {
@@ -551,6 +684,11 @@ export default function FinanceiroPage() {
     deleteItemMutation.mutate(editingItem.id);
   }
 
+  const pessoaOptions = useMemo(
+    () => pessoas.map((p) => ({ value: p.id, label: p.nome })),
+    [pessoas],
+  );
+
   function renderSecaoItensComDivisao(
     categoria: CategoriaItem,
     titulo: string,
@@ -566,15 +704,22 @@ export default function FinanceiroPage() {
         ? total / pagadoresSelecionados.length
         : 0;
 
+    const pagamentosDaCategoria = pagamentos.filter(
+      (p) => p.categoria === categoria,
+    );
+
     const obrigacoes = calcularObrigacoesPagamento(
       lista,
       pagadoresSelecionados,
       pessoas,
+      pagamentosDaCategoria,
     );
 
     const optionsDisponiveis = pessoas
       .filter((p) => !pagadoresSelecionados.some((sel) => sel.id === p.id))
       .map((p) => ({ value: p.id, label: p.nome }));
+
+    const formPag = pagamentoFormPorCategoria[categoria];
 
     return (
       <div className="space-y-6">
@@ -670,14 +815,14 @@ export default function FinanceiroPage() {
           </div>
         </Card>
 
-        {/* Resumo Líquido Compensado */}
+        {/* Resumo Líquido Compensado + Quitação Rápida */}
         <Card className="space-y-3">
           <div className="flex items-center justify-between">
             <h3 className="text-sm font-semibold text-gray-900">
               Resumo líquido: quem paga e para quem
             </h3>
             <span className="text-xs text-gray-500">
-              Apenas participantes de cada item entram no rateio
+              Já desconta pagamentos realizados
             </span>
           </div>
 
@@ -690,7 +835,7 @@ export default function FinanceiroPage() {
               {obrigacoes.map((ob) => (
                 <div
                   key={ob.key}
-                  className="flex flex-col gap-1 py-2.5 text-sm sm:flex-row sm:items-center sm:justify-between"
+                  className="flex flex-col gap-2 py-2.5 text-sm sm:flex-row sm:items-center sm:justify-between"
                 >
                   <div>
                     <strong className="text-gray-900">{ob.pagadorNome}</strong>{" "}
@@ -704,11 +849,125 @@ export default function FinanceiroPage() {
                       </span>
                     )}
                   </div>
-                  <strong className="shrink-0 text-base font-bold text-gray-900">
-                    {formatCurrency(ob.valor)}
-                  </strong>
+                  <div className="flex shrink-0 items-center gap-3">
+                    <strong className="text-base font-bold text-gray-900">
+                      {formatCurrency(ob.valor)}
+                    </strong>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => handleQuitarObrigacaoDireto(categoria, ob)}
+                      disabled={createPagamentoMutation.isPending}
+                    >
+                      Quitar
+                    </Button>
+                  </div>
                 </div>
               ))}
+            </div>
+          )}
+        </Card>
+
+        {/* Registrar Pagamentos / Pix já Realizados */}
+        <Card className="space-y-4">
+          <div>
+            <h3 className="text-sm font-semibold text-gray-900">
+              Pagamentos / Pix realizados
+            </h3>
+            <p className="text-xs text-gray-500">
+              Registre transferências parciais ou totais já feitas entre pessoas
+              para abater do saldo líquido.
+            </p>
+          </div>
+
+          <form
+            onSubmit={(e) => handleRegistrarPagamentoCategoria(e, categoria)}
+            className="grid grid-cols-1 items-end gap-3 sm:grid-cols-4"
+          >
+            <Select
+              label="Quem pagou"
+              placeholder="Selecione"
+              options={pessoaOptions}
+              value={formPag.deId}
+              onChange={(e) =>
+                setPagamentoFormPorCategoria((prev) => ({
+                  ...prev,
+                  [categoria]: { ...prev[categoria], deId: e.target.value },
+                }))
+              }
+            />
+
+            <Select
+              label="Para quem"
+              placeholder="Selecione"
+              options={pessoaOptions}
+              value={formPag.paraId}
+              onChange={(e) =>
+                setPagamentoFormPorCategoria((prev) => ({
+                  ...prev,
+                  [categoria]: { ...prev[categoria], paraId: e.target.value },
+                }))
+              }
+            />
+
+            <TextField
+              label="Valor (R$)"
+              type="number"
+              step="0.01"
+              min="0"
+              placeholder="0,00"
+              value={formPag.valor}
+              onChange={(e) =>
+                setPagamentoFormPorCategoria((prev) => ({
+                  ...prev,
+                  [categoria]: { ...prev[categoria], valor: e.target.value },
+                }))
+              }
+            />
+
+            <Button type="submit" isLoading={createPagamentoMutation.isPending}>
+              + Registrar pagamento
+            </Button>
+          </form>
+
+          {pagamentosDaCategoria.length > 0 && (
+            <div className="divide-y divide-gray-100 border-t border-gray-100 pt-3">
+              {pagamentosDaCategoria.map((pag) => {
+                const deNome = pag.de?.nome ?? getPessoaNomeById(pag.deId);
+                const paraNome =
+                  pag.para?.nome ?? getPessoaNomeById(pag.paraId);
+                return (
+                  <div
+                    key={pag.id}
+                    className="flex items-center justify-between gap-2 py-2 text-xs"
+                  >
+                    <div>
+                      <strong className="text-gray-900">{deNome}</strong>{" "}
+                      <span className="text-gray-600">pagou para</span>{" "}
+                      <strong className="text-emerald-700">{paraNome}</strong>
+                      {pag.descricao && (
+                        <span className="text-gray-500">
+                          {" "}
+                          ({pag.descricao})
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-3">
+                      <strong className="text-gray-900">
+                        {formatCurrency(Number(pag.valor || 0))}
+                      </strong>
+                      <button
+                        type="button"
+                        onClick={() => deletePagamentoMutation.mutate(pag.id)}
+                        className="font-medium text-red-600 hover:text-red-800"
+                      >
+                        Excluir
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           )}
         </Card>
@@ -859,7 +1118,7 @@ export default function FinanceiroPage() {
           </h1>
           <p className="text-sm text-gray-600">
             Controle de Estadia, Mercado (itens comprados), Espeto e Etc, com
-            rateio por participantes e acerto líquido.
+            rateio por participantes, abatimento de pagamentos e acerto líquido.
           </p>
         </div>
 
@@ -963,7 +1222,7 @@ export default function FinanceiroPage() {
           renderSecaoItensComDivisao(
             "MERCADO",
             "Mercado — Itens Comprados",
-            "Itens de mercado comprados, com rateio apenas entre os participantes selecionados e acerto líquido.",
+            "Itens de mercado comprados, com rateio entre os participantes e abatimento de pagamentos.",
             itensMercadoComprados,
             "+ Adicionar item de mercado",
           )}
@@ -972,7 +1231,7 @@ export default function FinanceiroPage() {
           renderSecaoItensComDivisao(
             "ESPETO",
             "Espeto",
-            "Itens de espeto com rateio por participantes, acerto líquido e CRUD completo.",
+            "Itens de espeto com rateio por participantes, abatimento de pagamentos e CRUD completo.",
             itensEspeto,
             "+ Adicionar item de espeto",
           )}
@@ -981,7 +1240,7 @@ export default function FinanceiroPage() {
           renderSecaoItensComDivisao(
             "ETC",
             "Etc",
-            "Outros itens diversos com rateio por participantes, acerto líquido e CRUD completo.",
+            "Outros itens diversos com rateio por participantes, abatimento de pagamentos e CRUD completo.",
             itensEtc,
             "+ Adicionar item em Etc",
           )}

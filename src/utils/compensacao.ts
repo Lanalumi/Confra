@@ -20,9 +20,19 @@ export interface ItemParaCompensacao {
   divisoes?: DivisaoItemFatia[];
 }
 
+export interface PagamentoDireto {
+  id?: string;
+  deId: string;
+  paraId: string;
+  valor: number;
+  descricao?: string | null;
+}
+
 export interface ObrigacaoPagamento {
   key: string;
+  pagadorId: string;
   pagadorNome: string;
+  recebedorId: string;
   recebedorNome: string;
   valor: number;
   itensNomes: string[];
@@ -94,6 +104,7 @@ export function calcularObrigacoesPagamento(
   listaItens: ItemParaCompensacao[],
   pagadoresPadrao: PessoaResumoFinanceiro[],
   todasPessoas: PessoaResumoFinanceiro[],
+  pagamentosRealizados: PagamentoDireto[] = [],
 ): ObrigacaoPagamento[] {
   const getNome = (id: string) =>
     todasPessoas.find((p) => p.id === id)?.nome ?? "Pessoa";
@@ -102,7 +113,13 @@ export function calcularObrigacoesPagamento(
 
   const saldoPorPessoa = new Map<
     string,
-    { pessoaId: string; nome: string; saldo: number; itens: Set<string> }
+    {
+      pessoaId: string;
+      nome: string;
+      saldo: number;
+      itensConsumidos: Set<string>;
+      itensComprados: Set<string>;
+    }
   >();
 
   const garantirPessoa = (id: string) => {
@@ -112,11 +129,16 @@ export function calcularObrigacoesPagamento(
       pessoaId: id,
       nome: getNome(id),
       saldo: 0,
-      itens: new Set<string>(),
+      itensConsumidos: new Set<string>(),
+      itensComprados: new Set<string>(),
     };
     saldoPorPessoa.set(id, novo);
     return novo;
   };
+
+  for (const p of todasPessoas) {
+    garantirPessoa(p.id);
+  }
 
   for (const item of listaItens) {
     const compradorIds = Array.from(
@@ -147,7 +169,7 @@ export function calcularObrigacoesPagamento(
         if (nomeRel) entry.nome = nomeRel;
       }
       entry.saldo += pagoPorComprador;
-      entry.itens.add(item.nome);
+      entry.itensComprados.add(item.nome);
     }
 
     for (const fatia of fatias) {
@@ -160,9 +182,20 @@ export function calcularObrigacoesPagamento(
       for (const pessoaId of participantesDaFatia) {
         const entry = garantirPessoa(pessoaId);
         entry.saldo -= debitoPorPessoa;
-        entry.itens.add(item.nome);
+        entry.itensConsumidos.add(item.nome);
       }
     }
+  }
+
+  for (const pag of pagamentosRealizados) {
+    const valor = Number(pag.valor || 0);
+    if (!pag.deId || !pag.paraId || pag.deId === pag.paraId || valor <= 0) {
+      continue;
+    }
+    const pagador = garantirPessoa(pag.deId);
+    const recebedor = garantirPessoa(pag.paraId);
+    pagador.saldo += valor;
+    recebedor.saldo -= valor;
   }
 
   const devedores = Array.from(saldoPorPessoa.values())
@@ -171,7 +204,7 @@ export function calcularObrigacoesPagamento(
       pessoaId: p.pessoaId,
       nome: p.nome,
       valor: Math.abs(p.saldo),
-      itens: p.itens,
+      itensConsumidos: p.itensConsumidos,
     }));
 
   const credores = Array.from(saldoPorPessoa.values())
@@ -180,7 +213,7 @@ export function calcularObrigacoesPagamento(
       pessoaId: p.pessoaId,
       nome: p.nome,
       valor: p.saldo,
-      itens: p.itens,
+      itensComprados: p.itensComprados,
     }));
 
   const obrigacoes: ObrigacaoPagamento[] = [];
@@ -193,21 +226,21 @@ export function calcularObrigacoesPagamento(
     const transfer = Math.min(dev.valor, cred.valor);
 
     if (transfer >= 0.005) {
-      // Filtra apenas os itens que o devedor realmente consumiu/participou
-      // (ou os que o credor comprou, caso o devedor não tenha itens próprios)
-      const itensEmComum = Array.from(dev.itens).filter((nomeItem) =>
-        cred.itens.has(nomeItem),
+      const itensEmComum = Array.from(dev.itensConsumidos).filter((nomeItem) =>
+        cred.itensComprados.has(nomeItem),
       );
       const itensFiltrados =
         itensEmComum.length > 0
           ? itensEmComum
-          : dev.itens.size > 0
-            ? Array.from(dev.itens)
-            : Array.from(cred.itens);
+          : dev.itensConsumidos.size > 0
+            ? Array.from(dev.itensConsumidos)
+            : Array.from(cred.itensComprados);
 
       obrigacoes.push({
         key: `${dev.pessoaId}->${cred.pessoaId}`,
+        pagadorId: dev.pessoaId,
         pagadorNome: dev.nome,
+        recebedorId: cred.pessoaId,
         recebedorNome: cred.nome,
         valor: transfer,
         itensNomes: itensFiltrados,
